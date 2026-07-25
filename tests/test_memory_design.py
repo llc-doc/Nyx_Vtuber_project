@@ -61,7 +61,7 @@ class RecordingMemoryLLM:
 
 def test_session_context_is_scoped_to_current_uid(tmp_path):
     store = MemoryStore(tmp_path / "memory.sqlite3")
-    session_id = store.start_session("NO.2 - CN", "100")
+    session_id = store.start_session("SyntheticProfile", "100")
     first = message(session_id, "m1", "u1", "甲", "我喜欢草莓蛋糕")
     second = message(session_id, "m2", "u2", "乙", "我喜欢巧克力")
     current = message(session_id, "m3", "u1", "甲", "你还记得吗")
@@ -70,7 +70,7 @@ def test_session_context_is_scoped_to_current_uid(tmp_path):
         store.record_reply(item.message_id, reply)
     store.record_message(current)
 
-    context = store.build_reply_context(current, "NO.2 - CN")
+    context = store.build_reply_context(current, "SyntheticProfile")
 
     assert context["recent_dialogue"] == [
         {"viewer": "我喜欢草莓蛋糕", "assistant": "记得"}
@@ -81,11 +81,11 @@ def test_session_context_is_scoped_to_current_uid(tmp_path):
 
 def test_stale_live_session_can_be_recovered_for_manual_maintenance(tmp_path):
     store = MemoryStore(tmp_path / "memory.sqlite3")
-    session_id = store.start_session("NO.2 - CN", "100")
+    session_id = store.start_session("SyntheticProfile", "100")
 
-    assert store.recover_interrupted_sessions("NO.2 - CN") == 1
+    assert store.recover_interrupted_sessions("SyntheticProfile") == 1
     assert store.session(session_id)["state"] == "interrupted"
-    assert store.latest_maintainable_session("NO.2 - CN") == session_id
+    assert store.latest_maintainable_session("SyntheticProfile") == session_id
     store.close()
 
 
@@ -98,26 +98,26 @@ def test_live_session_uses_an_immutable_long_term_memory_snapshot(tmp_path):
             profile_id, scope, owner_id, kind, content, importance, confidence,
             status, source_session_id, source_message_ids_json, created_at, updated_at
         ) VALUES (
-            'NO.2 - CN', 'user', 'bilibili:u1', 'preference', '喜欢草莓',
+            'SyntheticProfile', 'user', 'bilibili:u1', 'preference', '喜欢草莓',
             4, 0.95, 'confirmed', 'seed', '[]', ?, ?
         )
         """,
         (now, now),
     )
     store.connection.commit()
-    first_session = store.start_session("NO.2 - CN", "100")
+    first_session = store.start_session("SyntheticProfile", "100")
     store.connection.execute(
         "UPDATE memories_v2 SET content='喜欢巧克力', updated_at=?",
         (now,),
     )
     store.connection.commit()
-    second_session = store.start_session("NO.2 - CN", "100")
+    second_session = store.start_session("SyntheticProfile", "100")
 
     first_snapshot = store.recall(
-        "NO.2 - CN", "bilibili:u1", "喜欢", first_session
+        "SyntheticProfile", "bilibili:u1", "喜欢", first_session
     )
     second_snapshot = store.recall(
-        "NO.2 - CN", "bilibili:u1", "喜欢", second_session
+        "SyntheticProfile", "bilibili:u1", "喜欢", second_session
     )
 
     assert first_snapshot[0].content == "喜欢草莓"
@@ -127,7 +127,7 @@ def test_live_session_uses_an_immutable_long_term_memory_snapshot(tmp_path):
 
 def test_end_of_session_maintenance_is_uid_scoped_atomic_and_idempotent(tmp_path):
     store = MemoryStore(tmp_path / "memory.sqlite3")
-    session_id = store.start_session("NO.2 - CN", "100")
+    session_id = store.start_session("SyntheticProfile", "100")
     for item in (
         message(session_id, "m1", "u1", "甲", "我喜欢草莓蛋糕"),
         message(session_id, "m2", "u2", "乙", "我喜欢草莓蛋糕"),
@@ -136,7 +136,7 @@ def test_end_of_session_maintenance_is_uid_scoped_atomic_and_idempotent(tmp_path
         store.record_reply(item.message_id, "知道啦")
     store.finish_session(session_id)
     llm = RecordingMemoryLLM()
-    maintainer = MemoryMaintainer(store, llm, "NO.2 - CN")
+    maintainer = MemoryMaintainer(store, llm, "SyntheticProfile")
 
     first_result = maintainer.run(session_id)
     second_result = maintainer.run(session_id)
@@ -144,8 +144,8 @@ def test_end_of_session_maintenance_is_uid_scoped_atomic_and_idempotent(tmp_path
     assert first_result.change_count == 2
     assert second_result.skipped is True
     assert {call[0] for call in llm.calls} == {"bilibili:u1", "bilibili:u2"}
-    assert len(store.existing_memories("NO.2 - CN", "bilibili:u1")) == 1
-    assert len(store.existing_memories("NO.2 - CN", "bilibili:u2")) == 1
+    assert len(store.existing_memories("SyntheticProfile", "bilibili:u1")) == 1
+    assert len(store.existing_memories("SyntheticProfile", "bilibili:u2")) == 1
     assert store.session(session_id)["state"] == "maintained"
     store.close()
 
@@ -175,7 +175,7 @@ def test_invalid_evidence_keeps_all_long_term_memory_unmodified(tmp_path):
             }
 
     store = MemoryStore(tmp_path / "memory.sqlite3")
-    session_id = store.start_session("NO.2 - CN", "100")
+    session_id = store.start_session("SyntheticProfile", "100")
     item = message(session_id, "m1", "u1", "甲", "普通弹幕")
     store.record_message(item)
     store.record_reply(item.message_id, "普通回复")
@@ -185,11 +185,11 @@ def test_invalid_evidence_keeps_all_long_term_memory_unmodified(tmp_path):
     store.finish_session(session_id)
 
     with pytest.raises(ValueError, match="evidence"):
-        MemoryMaintainer(store, InvalidEvidenceLLM(), "NO.2 - CN").run(session_id)
+        MemoryMaintainer(store, InvalidEvidenceLLM(), "SyntheticProfile").run(session_id)
 
-    assert store.existing_memories("NO.2 - CN", "bilibili:u1") == []
-    assert store.existing_memories("NO.2 - CN", "bilibili:u2") == []
-    assert store.latest_maintenance_summary("NO.2 - CN")["state"] == "pending_retry"
+    assert store.existing_memories("SyntheticProfile", "bilibili:u1") == []
+    assert store.existing_memories("SyntheticProfile", "bilibili:u2") == []
+    assert store.latest_maintenance_summary("SyntheticProfile")["state"] == "pending_retry"
     store.close()
 
 

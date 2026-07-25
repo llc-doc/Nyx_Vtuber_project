@@ -287,7 +287,11 @@ async def run(profile_name: str) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--profile", default="NO.2 - CN")
+    parser.add_argument(
+        "--profile",
+        required=True,
+        help="Local private VTS profile name; the repository does not ship one.",
+    )
     args = parser.parse_args()
     result = asyncio.run(run(args.profile))
     print(json.dumps(result, ensure_ascii=False, indent=2))
