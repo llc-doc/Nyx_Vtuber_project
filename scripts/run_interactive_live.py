@@ -37,6 +37,20 @@ from ai_vtuber.tts_engine import (
 from ai_vtuber.vts_controller import PyVTSController
 
 
+def _resolve_vts_executable(model_dir: Path) -> Path:
+    """Resolve the local VTS executable without requiring a new env setting."""
+    configured = os.getenv("VTS_EXECUTABLE", "").strip()
+    if configured:
+        return Path(configured)
+    for candidate_root in (model_dir, *model_dir.parents):
+        if candidate_root.name.casefold() != "vtube studio_data":
+            continue
+        candidate = candidate_root.parent / "VTube Studio.exe"
+        if candidate.is_file():
+            return candidate
+    return Path("VTube Studio.exe")
+
+
 class TerminalChatInput(ChatInput):
     def __init__(self, session_id: str, room_id: str):
         self.user = "本地观众"
@@ -66,8 +80,8 @@ class TerminalChatInput(ChatInput):
 async def main() -> None:
     load_env(ROOT / ".env")
     settings = Settings.from_env()
-    vts_exe = Path(os.getenv("VTS_EXECUTABLE", "VTube Studio.exe"))
     model_dir = settings.vts_model_dir
+    vts_exe = _resolve_vts_executable(model_dir)
     model_hint = settings.vts_model_hint or model_dir.name
     logger = setup_logging(settings.log_level)
     if settings.llm_provider == "doubao":
