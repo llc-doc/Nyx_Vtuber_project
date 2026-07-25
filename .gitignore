@@ -1,0 +1,76 @@
+# Credentials, local operator identity, and editor state
+.env
+.env.*
+!.env.example
+.agents/
+.vscode/
+*.lnk
+
+# Python/build/test output
+.venv/
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.log
+.coverage
+coverage.xml
+htmlcov/
+output/
+
+# Local dependency runtimes and third-party applications
+.deps/
+.tts_deps/
+DDSP-barbara-6.2/
+MSST-GUI-1.4.0/
+
+# Downloaded model weights and private generated media
+models/
+pretrained_models/
+*.ckpt
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.bin
+*.wav
+*.flac
+*.ogg
+*.mp3
+*.mp4
+
+# Private state and credentials under data/
+data/*.sqlite3
+data/*.sqlite3-*
+data/*.db
+data/*.txt
+data/platforms/*.local.json
+data/singing/config.json
+data/singing/voices/
+
+# VTube Studio models, character prompts, hotkeys, expressions, and action assets
+data/vts_models/*.json
+data/vts_models/actions/
+*.moc3
+*.model3.json
+*.vtube.json
+*.exp3.json
+*.motion3.json
+*.physics3.json
+*.cdi3.json
+
+# Character bibles contain private role-writing work
+docs/character_*.md
+
+# Model/voice-specific design and acceptance material
+docs/danmaku_semantic_action_v2_requirements.md
+docs/singing_feature_plan.md
+docs/无弹幕低成本演出方案.md
+scripts/audit_vts_semantic_assets.py
+scripts/install_vts_semantic_action_assets.py
+scripts/preview_vts_semantic_action.py
+tests/test_semantic_action_system.py
+tests/test_singing.py

@@ -1,0 +1,10 @@
+name: ai_vtuber
+channels:
+  - defaults
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - -r requirements-live.txt
+      - -r requirements-local-tts.txt
+      - -r requirements-cosyvoice.txt

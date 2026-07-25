@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-vtuber-prototype"
+version = "0.1.0"
+description = "A minimal, replaceable-interface AI VTuber prototype"
+requires-python = ">=3.10"
+
+[project.optional-dependencies]
+ui = ["PySide6-Essentials>=6.7,<7"]
+aliyun = ["dashscope>=1.26.4"]
+bilibili = [
+    "blivedm @ git+https://github.com/xfgryujk/blivedm.git@master",
+    "aiohttp>=3.9",
+    "brotlicffi>=1.1.0.0",
+    "qrcode[pil]>=8,<9",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ai_vtuber = ["ui/*.qml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

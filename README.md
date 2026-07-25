@@ -1,0 +1,358 @@
+# AI VTuber Prototype
+
+## Qt Quick 直播控制台
+
+项目提供基于 **PySide6 + Qt Quick/QML** 的原生直播控制台。界面进程只读取轻量配置；Live2D、LLM 与 TTS 会在点击“一键开播”后才初始化，避免打开控制台时加载大模型。
+
+![Qt Quick 直播控制台](docs/live_console_preview.png)
+
+```powershell
+python -m pip install -r requirements-ui.txt
+python scripts/run_live_console.py
+```
+
+控制台支持：
+
+- 选择 Live2D 角色配置，并同时绑定该角色的人设、独立记忆库、动作注册表和表情通道；
+- 切换 LLM 提供方与模型；
+- 切换 TTS 提供方、模型与音色；
+- “首次开播 / 重置上下文”准备入口（重新绑定上下文，不删除 SQLite 长期记忆）；
+- 一键开播创建角色显式前缀缓存，安全结束时立即删除；
+- “记忆透视”查看重置、开播、假设弹幕的真实请求内容和实际缓存 token；
+- 下播后由 Doubao 2.0 Mini 自动整理本场长期记忆，并提供幂等的手动整理/失败重试按钮；
+- 直播运行期间分别调整 TTS 输出音量和点唱输出音量。点唱主音量与说话时的自动压低增益相互独立。
+
+控制台与直播进程之间仅使用 `127.0.0.1` 上的临时端口通信，不对局域网开放。
+
+本项目是一个面向 VTube Studio 的 AI VTuber 实时原型，当前主链路为：
+
+```text
+Bilibili/终端弹幕
+    ↓ 过滤、去重、排队
+Doubao 流式 LLM
+    ↓ 句首动作标记
+阿里云 CosyVoice 双向流式 TTS
+    ↓ PCM 音频 + 动作元数据
+本地播放 + VTS 嘴型注入 + 热键动作
+```
+
+项目还包含 SQLite 长期记忆、模型级 VTS 动作映射、自然待机动作和本地/服务化 TTS 测试工具。
+
+## 目录结构
+
+```text
+src/ai_vtuber/
+├── chat_input.py       弹幕接口、终端输入、Bilibili 输入和过滤
+├── platforms.py        平台级配置模型
+├── llm_engine_core.py  模拟 LLM、Doubao Responses 流式接口
+├── tts_engine.py       CosyVoice、Kokoro、ElevenLabs、TTS 服务客户端
+├── vts_controller.py   VTube Studio 连接、热键、嘴型和自然运动
+├── action_markers.py   动作标记解析、模型能力过滤、动作清理
+├── audio_player.py     Windows 音频播放与流式播放
+├── memory.py           UID 场次消息、长期记忆快照、召回与事务提交
+├── memory_maintenance.py  Doubao 2.0 Mini 场次后记忆整理
+├── pipeline.py         弹幕到语音、动作和记忆的总编排
+├── singing_input.py    点唱弹幕解析
+├── singing_catalog.py  音色配置与本地成品曲库查询
+├── singing_controller.py 直播本地点唱队列（不执行合成）
+├── singing_engine.py   仅供离线批量脚本使用的 MSST/DDSP 引擎
+├── song_mixer.py       离线人声和伴奏混音
+├── config.py           .env 和模型配置读取
+└── logging.py          日志配置
+
+data/
+├── platforms/README.md           B 站配置说明；真实配置不进入 Git
+├── singing/README.md             私有曲库和音色配置说明
+└── vts_models/README.md          私有 Live2D 配置说明
+
+scripts/
+├── run_interactive_live.py       实际主入口：终端或 B 站弹幕
+├── run_memory_maintenance.py     手动整理未完成场次或重试
+├── batch_synthesize_songs.py     本地歌曲离线批量合成
+├── run_tts_service.py            本地 CosyVoice 常驻服务
+├── list_audio_devices.py         查看 Windows 音频设备
+├── download_cosyvoice_models.py  下载本地 CosyVoice 模型
+└── enroll_aliyun_voice.py        阿里云音色创建辅助脚本
+
+docs/
+├── prompt_cache_memory_design.md 显式缓存与场次记忆当前实现
+├── 方舟显式前缀缓存验收报告_2026-07-25.md 真实缓存验收与费用
+└── lipsync.md                    嘴型同步说明
+```
+
+## 环境准备
+
+推荐使用 Python 3.10。先创建 `.env`：
+
+```powershell
+Copy-Item .env.example .env
+```
+
+然后按实际使用的功能安装依赖：
+
+```powershell
+python -m pip install -e .
+python -m pip install -r requirements-live.txt
+```
+
+阿里云 CosyVoice：
+
+```powershell
+python -m pip install "dashscope>=1.26.4"
+```
+
+本地 Kokoro 或音频播放：
+
+```powershell
+python -m pip install -r requirements-local-tts.txt
+```
+
+本地 CosyVoice 还需要 `requirements-cosyvoice.txt` 以及已经下载的模型和 `.deps/CosyVoice` 运行库。
+
+## 配置
+
+推荐从直播控制台右上角的“API 设置”填写凭据。密钥输入框默认隐藏内容，保存后只写入本机 `.env`；以后需要更换账号时，输入新 Key 即可覆盖，留空则保留已经保存的值。“一键开播”会检查当前 LLM、TTS 和记忆维护链路真正需要的凭据，缺失时自动打开设置窗口。
+
+设置窗口包含：
+
+- `ARK_API_KEY`：豆包主回复模型使用；
+- `DASHSCOPE_API_KEY`：阿里云 CosyVoice TTS 使用；
+- `MEMORY_LLM_API_KEY`：可选的独立记忆模型 Key，留空时使用 `ARK_API_KEY`；
+- 方舟 API 地址和记忆模型 ID。记忆模型必须已经在对应方舟账号中开通；服务返回 `ModelNotOpen` 或 `AccessDenied` 时，应开通该模型或改成该账号已有权限的模型 ID。
+
+也可以继续直接编辑 `.env`：
+
+```dotenv
+LLM_PROVIDER=doubao
+ARK_API_KEY=你的豆包密钥
+ARK_MODEL=doubao-seed-2-0-lite-260428
+ARK_PREFIX_CACHE_MAX_SECONDS=43200
+
+MEMORY_LLM_MODEL=doubao-seed-2-0-mini-260428
+MEMORY_LLM_THINKING=disabled
+MEMORY_AUTO_MAINTAIN=1
+MEMORY_RECENT_DIALOGUE_TURNS=2
+MEMORY_RECALL_LIMIT=5
+
+TTS_PROVIDER=aliyun_dashscope
+DASHSCOPE_API_KEY=你的阿里云密钥
+ALIYUN_COSYVOICE_MODEL=cosyvoice-v3-flash
+ALIYUN_COSYVOICE_VOICE=longfeifei_v3
+
+CHAT_INPUT_PROVIDER=terminal
+BILIBILI_ROOM_ID=0
+# 可留空；开播时会校验登录，缺失或过期则在控制台显示扫码二维码。
+BILIBILI_SESSDATA=
+BILIBILI_CONFIG_PATH=data/platforms/bilibili.json
+
+VTS_PROVIDER=pyvts
+VTS_EXECUTABLE=你的/VTube Studio.exe
+VTS_MODEL_DIR=你的/Live2DModels/角色目录
+VTS_MODEL_SETTINGS_DIR=data/vts_models
+AUDIO_OUTPUT_DEVICE=7
+```
+
+密钥、直播间号、本机路径和角色私有配置只放在 `.env` 或被 Git 忽略的 `data/`
+私有文件中。控制台和运行日志不会显示已保存的密钥。`AUDIO_OUTPUT_DEVICE` 使用已经
+验证的设备编号，不需要改成设备名称。
+
+### 主模型显式前缀缓存
+
+开播时，程序创建一个只包含 `character_prompt + 固定回复规则 + 动作协议` 的角色
+前缀根。每条普通弹幕都以这个根作为 `previous_response_id`，同时只发送当前 UID 的
+动态 JSON；任何弹幕回复 ID 都不会成为下一条弹幕的父节点。
+
+缓存创建失败时，程序拒绝普通弹幕请求，不会退回到每条消息重发完整人设。点击结束
+直播后会立即删除缓存；主进程异常时控制台会补偿删除，`ARK_PREFIX_CACHE_MAX_SECONDS`
+只是最后的到期安全上限。当前实现、费用边界和真实 10 条弹幕验收见：
+
+- [显式角色前缀缓存与场次记忆](docs/prompt_cache_memory_design.md)
+- [方舟显式前缀缓存验收报告](docs/方舟显式前缀缓存验收报告_2026-07-25.md)
+- [直播缓存与记忆流程图](docs/直播缓存与记忆流程图.md)
+
+### Bilibili 配置
+
+平台过滤规则位于 [data/platforms/bilibili.json](data/platforms/bilibili.json)，包括系统通知、重复弹幕、队列上限和最低消息间隔。过滤发生在进入 LLM 之前，因此被过滤的消息不会消耗 LLM、TTS 或 VTS 资源。
+
+开播连接弹幕前会调用 Bilibili 登录状态接口。`BILIBILI_SESSDATA` 为空或失效时，控制台会显示二维码；使用 Bilibili 手机客户端扫码并确认后，新的 `SESSDATA` 会写回本机 `.env`，随后才建立 `blivedm` 连接。Cookie 内容不会写入日志。
+
+未来接入其他平台时，新增 `ChatInput` 实现和 `data/platforms/<platform>.json`，主流程不需要改动。
+
+### VTS 模型配置
+
+每个 Live2D 模型使用一个本机私有 JSON。角色配置、动作素材、人设正文和 Live2D 模型
+均不提交到 Git；字段和目录约定见 [VTS 私有配置说明](data/vts_models/README.md)。配置包括：
+
+- `hotkeys`：动作 ID 到 VTS 热键名称的映射；
+- `action_registry`：原子动作、语义 Macro 与参数曲线的模型级文件；
+- `idle_actions`：该模型实际可用的待机动作池；
+- `idle_recent_window`：防止最近动作重复的窗口大小。
+
+角色使用固定规模的 `<ACT:emotion.intent.intensity[.style]>` 协议。LLM 不会收到完整热键
+或 Macro 列表；本地仅把已验证、且当前 VTS 实际可用的语义意图解析为预制组合动作，
+因此动作库扩容不会线性增加提示词 token。具体动作储备和验收文档与角色配置一同保留
+在本机，不进入 Git。
+
+角色专属的表情安装、动作审计和视觉验收工具包含私有模型名称及资产映射，因此与私有
+配置一起保留在本机，不上传 GitHub。
+
+## 启动和测试
+
+### 本地终端直播测试
+
+启动 VTube Studio 并打开 API 后：
+
+```powershell
+python scripts/run_interactive_live.py
+```
+
+输入弹幕，输入 `/quit` 退出。当前主入口支持终端和 B 站：
+
+```dotenv
+CHAT_INPUT_PROVIDER=terminal
+```
+
+或：
+
+```dotenv
+CHAT_INPUT_PROVIDER=bilibili
+```
+
+### TTS 常驻服务
+
+需要低延迟本地 CosyVoice 时，先启动服务：
+
+```powershell
+python scripts/run_tts_service.py
+```
+
+另开终端运行主程序，并设置：
+
+```dotenv
+TTS_PROVIDER=cosyvoice_service
+TTS_SERVICE_HOST=127.0.0.1
+TTS_SERVICE_PORT=8765
+```
+
+### 音频设备检查
+
+```powershell
+python scripts/list_audio_devices.py
+```
+
+## 动作和嘴型同步
+
+LLM 使用动作标记，例如：
+
+```text
+<ACT:shy.deny.medium>才、才没有特意打扮给你看呢。
+<ACT:warm.thank.low>谢谢你愿意一直陪着我。
+```
+
+标记会被移出语音文本，并绑定到对应句子的第一个 TTS 音频块。本地不会以中文关键词强制匹配动作；LLM 要结合最终台词、否定、反话和上下文决定是否输出语义意图。未映射、未验收或不可用的 Macro 会直接忽略，绝不随机替换成别的表情。
+
+嘴型不依赖外部虚拟音频软件，程序根据实际播放的 PCM 音频计算音量包络，并通过 VTS 自定义参数 `AIMouthOpen` 注入。自然头部和身体运动使用 `AIHeadX/Y/Z`、`AIBodyX/Y/Z`、`AIBreath` 参数。
+
+回答播放完毕后，持续表情默认延迟 2 秒做定向关闭；同一通道的新表情会定向替换旧表情，不会对每次回复执行全局清除。
+
+配饰和节目模式不由 LLM 或 B 站弹幕控制。需要时只能由本机终端操作员使用严格命令，例如 `/prop glasses on`、`/prop glasses off`、`/mode asmr enter`；未登记或非 `explicit_only` 的项目会被拒绝。
+
+## 记忆系统
+
+记忆系统只保留一条运行路线：
+
+1. 直播期间按 Bilibili UID 持久化原始弹幕与 AI 回复；
+2. 主 LLM 只接收当前观众最近 2 组场次对话和已确认长期记忆 Top-K；
+3. 直播期间不调用记忆提取模型；
+4. 下播后由独立的 `doubao-seed-2-0-mini-260428` 按观众整理整场记录；
+5. 所有结果通过证据、UID、敏感信息和结构校验后，才在一个 SQLite 事务中提交；
+6. 整理失败保留原始记录，控制台可手动重试；重复点击不会重复写入。
+
+每个角色配置可以使用独立的 SQLite 文件。不要删除这些文件，除非你明确希望清空对应角色的场次记录和长期记忆。
+
+提示词缓存、观众级记忆隔离、场次快照和停播后记忆整理的当前实现见
+[提示词缓存与场次记忆当前实现说明](docs/prompt_cache_memory_design.md)。
+
+## 推流前检查清单
+
+1. VTube Studio 已启动，API 已开启，插件已授权。
+2. 模型配置文件与当前 Live2D 模型名称一致。
+3. 启动日志出现 `VTS connected and authenticated`。
+4. 启动日志出现 `ACTION_REGISTRY`，并确认已启用的 Macro 数量符合预期。
+5. TTS 出现 `TTS ready` 或 `DashScope TTS persistent connection warmed up`。
+6. 终端发送一条短弹幕，确认音频、嘴型和动作同步。
+7. 再切换 `CHAT_INPUT_PROVIDER=bilibili` 进行真实弹幕测试。
+
+推流前建议先使用短句测试，不要直接发送长文，以便快速确认 LLM、TTS、音频、嘴型和动作链路。
+## 直播点唱与本地曲库
+
+直播点唱完全使用已经准备好的本地音源，不会联网下载，也不会在收到弹幕后运行 MSST 或 DDSP。点唱消息仍会绕过普通 LLM 对话链路：
+
+```text
+点唱 歌曲名称
+点唱 歌曲名称 音色显示名
+点唱 歌曲名称 音色别名
+```
+
+不写音色时使用 `data/singing/config.json` 的 `default_voice_id`。曲库目录结构如下：
+
+```text
+output/singing/
+├── voice_a/
+│   ├── 原歌曲名.wav
+│   └── 另一首歌.flac
+└── 其他音色目录/
+    └── 原歌曲名.wav
+```
+
+直播通过“音色配置中的 `library_directory` + 文件原名”精确查找歌曲。例如：
+
+```text
+output/singing/voice_a/示例歌曲.wav
+```
+
+对应弹幕为 `点唱 示例歌曲` 或 `点唱 示例歌曲 音色显示名`。支持 `wav`、`flac`、
+`ogg`、`mp3`；同名多格式同时存在时，按照本机私有 `data/singing/config.json` 中
+`library.extensions` 的顺序选择。点唱回复在任何情况下都不会播报音色版本；曲库没有
+对应文件时，会播报“歌曲名暂时还没有学会，换一首吧”，且不会启动合成任务。
+
+`点歌`、`置顶点歌`、`插队点歌`、`立即点歌`、`撤回`、`切歌`和`跳过`完全交给独立点歌机处理，AI VTuber会静默忽略，不会提交给点唱队列或LLM。
+
+歌曲播放期间仍会处理弹幕。准备回复时，歌曲会按 `runtime.duck_fade_seconds` 在 1 秒内平滑降至 `runtime.duck_volume`（默认 5%）；回复完成后再平滑恢复。
+
+使用独立运行的 BiliNCM 点歌机时，保持网易云客户端和点歌机开启。点唱开场白开始前，程序会通过 `runtime.external_music.bili_ncm_url` 读取 BiliNCM 当前配置的网易云 CDP 端口（例如 `9223`），再以客户端身份连接该端口并直接暂停网易云播放器；点唱结束或播放失败后恢复。AI Vtuber 不会监听该端口，也不会启动或重启网易云，因此不会与点歌机争抢端口。只有由点唱流程暂停的歌曲才会恢复，原本已经暂停的网易云不会被误播放。需要临时关闭此联动时，将 `runtime.external_music.enabled` 设为 `false`。
+
+### 离线批量合成
+
+MSST 和 DDSP 仅供手动离线批量处理。脚本只接受本地文件，不包含 URL、搜索或下载能力：
+
+```powershell
+# 多个文件使用默认音色
+python scripts/batch_synthesize_songs.py "D:\Music\歌曲A.mp3" "D:\Music\歌曲B.wav"
+
+# 扫描目录并指定音色
+python scripts/batch_synthesize_songs.py --input-dir "D:\Music" --voice "音色显示名"
+
+# 同时为多个音色生成，允许覆盖已有成品
+python scripts/batch_synthesize_songs.py --input-dir "D:\Music" --voice "音色A" --voice "音色B" --overwrite
+```
+
+合成结果自动写入：
+
+```text
+output/singing/<音色配置的 library_directory>/<输入文件原名>.wav
+```
+
+脚本使用临时工作目录保存 MSST stems、DDSP 人声和混音中间文件，成功或失败后都会自动删除；DDSP 本次新建的 F0 缓存也会定向清理。已有成品默认不会覆盖，需显式添加 `--overwrite`。
+
+每个音色继续使用独立的本机私有 DDSP 配置。增加音色时创建新的
+`data/singing/voices/<voice_id>.json`，修改 `voice_id`、`library_directory`、模型和
+参数，再把路径加入中央配置的 `voice_configs`。音色配置和模型权重不进入 Git。
+
+安装本地播放依赖：
+
+```powershell
+python -m pip install --target .deps -r requirements-singing.txt
+```
+
+`.env` 可用 `SINGING_ENABLED=0` 关闭直播点唱，或用 `SINGING_CONFIG_PATH` 指向另一份配置。

@@ -1,0 +1,2 @@
+sounddevice>=0.5
+soundfile>=0.14

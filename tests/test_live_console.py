@@ -1,0 +1,144 @@
+import json
+
+from ai_vtuber.live_console import (
+    LiveConsoleBackend,
+    _missing_api_credentials,
+    _write_env_values,
+    discover_model_profiles,
+)
+from pathlib import Path
+from unittest.mock import patch
+
+
+def test_env_update_preserves_secrets_and_removes_updated_duplicates(tmp_path):
+    target = tmp_path / ".env"
+    target.write_text(
+        "API_SECRET=keep-me\nTTS_OUTPUT_VOLUME=1\nTTS_OUTPUT_VOLUME=0.5\n# note\n",
+        encoding="utf-8",
+    )
+    _write_env_values(target, {"TTS_OUTPUT_VOLUME": "0.7", "SONG_OUTPUT_VOLUME": "0.8"})
+    text = target.read_text(encoding="utf-8")
+    assert "API_SECRET=keep-me" in text
+    assert text.count("TTS_OUTPUT_VOLUME=") == 1
+    assert "TTS_OUTPUT_VOLUME=0.7" in text
+    assert "SONG_OUTPUT_VOLUME=0.8" in text
+
+
+def test_model_profiles_expose_bound_context():
+    profiles = discover_model_profiles({})
+    by_id = {profile["id"]: profile for profile in profiles}
+    nyx = by_id["NO.2 - CN"]
+    assert nyx["personaReady"]
+    assert nyx["actionCount"] > 0
+    assert nyx["expressionCount"] > 0
+    assert nyx["memory"].endswith("memory_no2_cn.sqlite3")
+
+
+def test_api_credentials_follow_selected_cloud_routes():
+    env = {
+        "LLM_PROVIDER": "doubao",
+        "TTS_PROVIDER": "aliyun_dashscope",
+        "MEMORY_AUTO_MAINTAIN": "1",
+    }
+    assert _missing_api_credentials(env) == [
+        "火山方舟 API Key",
+        "阿里云 DashScope API Key",
+    ]
+
+    env["ARK_API_KEY"] = "ark-secret"
+    env["DASHSCOPE_API_KEY"] = "dashscope-secret"
+    assert _missing_api_credentials(env) == []
+
+
+def test_local_routes_do_not_require_cloud_credentials():
+    assert _missing_api_credentials(
+        {
+            "LLM_PROVIDER": "simulated",
+            "TTS_PROVIDER": "kokoro",
+            "MEMORY_AUTO_MAINTAIN": "0",
+        }
+    ) == []
+
+
+def test_qml_exposes_single_memory_maintenance_route():
+    qml = (
+        Path(__file__).parents[1]
+        / "src"
+        / "ai_vtuber"
+        / "ui"
+        / "LiveConsole.qml"
+    ).read_text(encoding="utf-8")
+    assert "Doubao 2.0 Mini" in qml
+    assert "手动整理未完成场次" in qml
+    assert "liveBackend.maintainMemory()" in qml
+    assert "实时记忆提取" not in qml
+
+
+def test_qml_exposes_masked_api_setup_and_model_activation_help():
+    qml = (
+        Path(__file__).parents[1]
+        / "src"
+        / "ai_vtuber"
+        / "ui"
+        / "LiveConsole.qml"
+    ).read_text(encoding="utf-8")
+    assert "API 与云服务" in qml
+    assert "TextInput.Password" in qml
+    assert "liveBackend.saveApiSettings(" in qml
+    assert "ModelNotOpen" in qml
+    assert "AccessDenied" in qml
+    assert "使用主回复模型" in qml
+
+
+def test_qml_exposes_nyx_brand_themes_and_real_diagnostics():
+    qml = (
+        Path(__file__).parents[1]
+        / "src"
+        / "ai_vtuber"
+        / "ui"
+        / "LiveConsole.qml"
+    ).read_text(encoding="utf-8")
+    assert 'title: "Nyx Live 0.5"' in qml
+    assert "NYX LIVE 0.5" in qml
+    assert 'model: ["默认", "白天", "夜晚"]' in qml
+    assert "liveBackend.setUiTheme" in qml
+    assert "真实记忆与 LLM 请求透视" in qml
+    assert "liveBackend.diagnosticsText" in qml
+    assert "liveBackend.temporaryCacheStatus" in qml
+
+
+def test_cache_token_finder_handles_nested_provider_usage():
+    assert LiveConsoleBackend._find_cached_tokens(
+        {"input_tokens_details": {"cached_tokens": 321}}
+    ) == 321
+    assert LiveConsoleBackend._find_cached_tokens({}) == 0
+
+
+def test_reset_context_sends_nothing_to_llm_and_creates_no_cache(tmp_path):
+    backend = LiveConsoleBackend()
+    profile = {
+        "id": "synthetic-profile",
+        "name": "synthetic-profile",
+        "modelReady": True,
+        "modelDir": str(tmp_path / "model"),
+        "hint": "synthetic",
+        "actionCount": 3,
+        "expressionCount": 2,
+        "memory": str(tmp_path / "memory.sqlite3"),
+    }
+    backend._profiles = [profile]
+    backend._selected_profile = profile["id"]
+
+    with (
+        patch.object(backend, "_save_operator_settings"),
+        patch(
+            "urllib.request.urlopen",
+            side_effect=AssertionError("reset must not call a remote API"),
+        ),
+    ):
+        backend.prepareContext()
+
+    diagnostics = json.loads(backend.diagnosticsText)
+    assert diagnostics["phase"] == "context_reset"
+    assert diagnostics["reset_behavior"]["sends_to_llm"] is False
+    assert diagnostics["temporary_cache"]["explicit_enabled"] is False

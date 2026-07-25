@@ -1,0 +1,18 @@
+{
+  "ignored_users": [
+    "系统",
+    "系统消息",
+    "system"
+  ],
+  "ignored_text_patterns": [
+    "^欢迎来到直播间",
+    "关注了主播",
+    "分享了直播间",
+    "已进入直播间",
+    "正在观看直播",
+    "系统消息"
+  ],
+  "queue_maxsize": 128,
+  "deduplicate_seconds": 3,
+  "min_interval_seconds": 0
+}
