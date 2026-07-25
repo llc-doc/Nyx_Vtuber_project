@@ -165,9 +165,25 @@ async def run(profile_name: str) -> dict:
                     assert request["previous_response_id"] == root_id
                     assert len(request["input"]) == 1
                     assert request["input"][0]["role"] == "user"
-                    assert dynamic["viewer"]["user_id"] == user_id
-                    assert len(dynamic["recent_viewer_dialogue"]) == expected_previous
+                    assert dynamic["n"] == nickname
+                    assert dynamic["q"] == text
+                    assert len(dynamic.get("h", [])) == expected_previous
+                    assert len(dynamic.get("m", [])) == 1
+                    assert "s" not in dynamic
+                    assert all(
+                        key not in dynamic
+                        for key in (
+                            "viewer",
+                            "live_state",
+                            "recent_viewer_dialogue",
+                            "viewer_memories",
+                            "message",
+                        )
+                    )
+                    assert user_id not in request["input"][0]["content"]
                     assert other_user not in request["input"][0]["content"]
+                    assert "synthetic-room" not in request["input"][0]["content"]
+                    assert "bilibili" not in request["input"][0]["content"]
                     assert prefix_text not in request["input"][0]["content"]
 
                     reply = await _collect_reply(engine, message, context)
@@ -181,10 +197,8 @@ async def run(profile_name: str) -> dict:
                             "viewer_id": user_id,
                             "is_first_for_viewer": seen_by_user[user_id] == 1,
                             "request": request,
-                            "recent_dialogue_count": len(
-                                dynamic["recent_viewer_dialogue"]
-                            ),
-                            "viewer_memory_count": len(dynamic["viewer_memories"]),
+                            "recent_dialogue_count": len(dynamic.get("h", [])),
+                            "viewer_memory_count": len(dynamic.get("m", [])),
                             "reply": reply,
                             "usage": usage,
                             "cache_hit_tokens": _cached_tokens(usage),
@@ -286,6 +300,8 @@ async def run(profile_name: str) -> dict:
 
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--profile",

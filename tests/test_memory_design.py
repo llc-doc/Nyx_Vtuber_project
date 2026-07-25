@@ -295,12 +295,82 @@ def test_main_llm_request_uses_one_cached_root_and_uid_scoped_dynamic_tail():
     assert first_request["input"][0]["role"] == "user"
     assert all(item["role"] != "system" for item in first_request["input"])
     dynamic = json.loads(first_request["input"][0]["content"])
-    assert dynamic["viewer"]["user_id"] == "u1"
-    assert dynamic["recent_viewer_dialogue"] == context["recent_dialogue"]
+    assert dynamic == {
+        "n": "甲",
+        "h": [["上句话", "上次回复"]],
+        "m": [["memory", "喜欢草莓蛋糕"]],
+        "q": "你好",
+    }
+    assert "n=viewer nickname" in engine.prefix_content()
+    assert "h=[[viewer text,your reply],...]" in engine.prefix_content()
+    assert "m=[[kind,fact],...]" in engine.prefix_content()
+    assert "Identity isolation is local" in engine.prefix_content()
+    assert all(
+        field not in dynamic
+        for field in (
+            "viewer",
+            "live_state",
+            "recent_viewer_dialogue",
+            "viewer_memories",
+            "message",
+        )
+    )
+    assert "u1" not in first_request["input"][0]["content"]
     assert "u2" not in first_request["input"][0]["content"]
+    assert "bilibili" not in first_request["input"][0]["content"]
+    assert '"id"' not in first_request["input"][0]["content"]
+    assert "importance" not in first_request["input"][0]["content"]
     assert "固定人设" not in first_request["input"][0]["content"]
+    assert json.loads(second_request["input"][0]["content"]) == {
+        "n": "乙",
+        "q": "晚上好",
+    }
     assert first_request["stream"] is True
     assert "api_key" not in first_request
+
+
+def test_compact_dynamic_input_preserves_content_and_only_sends_nonempty_state():
+    engine = DoubaoLLMEngine(
+        "test-key",
+        "https://example.invalid/api/v3",
+        "doubao-seed-2-0-lite-260428",
+    )
+    message = ChatMessage(
+        "猫橙www",
+        "不过今天出不了门，只能继续干活",
+        "bilibili",
+        "3617302",
+        "36418078",
+        "m1",
+        "s1",
+    )
+    context = {
+        "recent_dialogue": [
+            {"viewer": "早上好", "assistant": "早上好呀猫橙！"},
+            {"viewer": "今天天气确实不错", "assistant": "很适合散步呀！"},
+        ],
+        "viewer_memories": [
+            {
+                "id": 1,
+                "kind": "relationship",
+                "content": "观众猫橙向AI VTuber表达了喜欢",
+                "importance": 3,
+            }
+        ],
+        "live_state": {"topic": "代码调试"},
+    }
+
+    dynamic = json.loads(engine._dynamic_input(message, context))
+    assert dynamic == {
+        "n": "猫橙www",
+        "h": [
+            ["早上好", "早上好呀猫橙！"],
+            ["今天天气确实不错", "很适合散步呀！"],
+        ],
+        "m": [["relationship", "观众猫橙向AI VTuber表达了喜欢"]],
+        "s": {"topic": "代码调试"},
+        "q": "不过今天出不了门，只能继续干活",
+    }
 
 
 def test_main_llm_refuses_uncached_live_turns():

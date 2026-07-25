@@ -140,33 +140,22 @@ def test_cache_token_finder_handles_nested_provider_usage():
 
 def test_diagnostics_summary_explains_cache_hit_and_dynamic_uid_context():
     backend = LiveConsoleBackend()
+    backend._env["BILIBILI_ROOM_ID"] = "synthetic-room"
     root_id = "resp_021784943064839274564af00b8ed8c9fdfc012f24960793a02c9"
     dynamic_payload = {
-        "live_state": {},
-        "viewer": {
-            "platform": "bilibili",
-            "room_id": "synthetic-room",
-            "user_id": "synthetic-user",
-            "nickname": "测试观众",
-        },
-        "recent_viewer_dialogue": [
-            {"viewer": "早上好", "assistant": "早上好呀！"},
-            {"viewer": "今天天气不错", "assistant": "很适合散步。"},
+        "n": "测试观众",
+        "h": [
+            ["早上好", "早上好呀！"],
+            ["今天天气不错", "很适合散步。"],
         ],
-        "viewer_memories": [
-            {
-                "id": 1,
-                "kind": "preference",
-                "content": "测试观众喜欢草莓",
-                "importance": 3,
-            }
-        ],
-        "message": "不过今天出不了门，只能继续干活",
+        "m": [["preference", "测试观众喜欢草莓"]],
+        "q": "不过今天出不了门，只能继续干活",
     }
     backend._diagnostics = {
         "latest_live_turn": {
             "session_id": "synthetic-session",
-            "raw_danmaku": dynamic_payload["message"],
+            "owner_id": "bilibili:synthetic-user",
+            "raw_danmaku": dynamic_payload["q"],
             "request": {
                 "previous_response_id": root_id,
                 "input": [
@@ -195,7 +184,13 @@ def test_diagnostics_summary_explains_cache_hit_and_dynamic_uid_context():
     assert "已缓存输入：592 tokens（77.7%）" in summary
     assert "未缓存输入：170 tokens" in summary
     assert "与缓存根一致" in summary
-    assert "测试观众 (bilibili:synthetic-user)" in summary
+    assert "观众昵称（已发送为 n）：测试观众" in summary
+    assert (
+        "本地路由（未发送给 LLM）：bilibili:synthetic-user；"
+        "房间 synthetic-room"
+    ) in summary
+    assert "紧凑协议：n=昵称、h=最近对话、m=长期记忆" in summary
+    assert "平台、UID、房间号只用于本地隔离与路由，不发送给 LLM" in summary
     assert "不过今天出不了门，只能继续干活" in summary
     assert (
         "最近对话（仅当前 UID，跨场次回看 24 小时，"

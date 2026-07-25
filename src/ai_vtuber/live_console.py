@@ -487,8 +487,9 @@ class LiveConsoleBackend(QObject):
             "命中对象：角色 system 前缀（作为一个整体缓存）",
             "  • character_prompt：角色人设",
             "  • 固定中文口语回复规则",
+            "  • n/h/m/s/q 紧凑动态字段协议与隔离规则",
             "  • <ACT:emotion.intent.intensity[.style]> 动作协议",
-            "说明：方舟只返回整段前缀的 cached_tokens，不提供上述三部分各自的 token 拆分。",
+            "说明：方舟只返回整段前缀的 cached_tokens，不提供上述各部分的 token 拆分。",
             f"缓存根：{self._short_response_id(cache_root)}",
             f"本次请求引用：{self._short_response_id(request_root)}"
             + ("（与缓存根一致）" if same_root else ""),
@@ -501,7 +502,7 @@ class LiveConsoleBackend(QObject):
                     f"主模型输入：{input_tokens} tokens",
                     f"  • 已缓存输入：{cached_tokens} tokens（{hit_rate}）",
                     f"  • 未缓存输入：{uncached_tokens} tokens"
-                    "（当前 UID 动态 JSON、消息包装等）",
+                    "（n/h/m/s/q 动态 JSON、消息包装等）",
                     f"主模型输出：{output_tokens} tokens",
                 ]
             )
@@ -538,36 +539,62 @@ class LiveConsoleBackend(QObject):
         if turn:
             viewer = payload.get("viewer", {})
             viewer = viewer if isinstance(viewer, dict) else {}
+            compact_schema = any(
+                key in payload for key in ("n", "h", "m", "s", "q")
+            )
             reply_context = turn.get("reply_context", {})
             reply_context = (
                 reply_context if isinstance(reply_context, dict) else {}
             )
-            message = str(payload.get("message") or turn.get("raw_danmaku") or "")
-            recent = payload.get(
-                "recent_viewer_dialogue",
-                reply_context.get("recent_dialogue", []),
+            nickname = str(
+                payload.get("n")
+                or viewer.get("nickname")
+                or "未知"
             )
-            memories = payload.get(
-                "viewer_memories",
-                reply_context.get("viewer_memories", []),
+            message = str(
+                payload.get("q")
+                or payload.get("message")
+                or turn.get("raw_danmaku")
+                or ""
             )
-            live_state = payload.get(
-                "live_state",
-                reply_context.get("live_state", {}),
+            recent = (
+                payload.get("h", [])
+                if compact_schema
+                else payload.get(
+                    "recent_viewer_dialogue",
+                    reply_context.get("recent_dialogue", []),
+                )
             )
+            memories = (
+                payload.get("m", [])
+                if compact_schema
+                else payload.get(
+                    "viewer_memories",
+                    reply_context.get("viewer_memories", []),
+                )
+            )
+            live_state = (
+                payload.get("s", {})
+                if compact_schema
+                else payload.get(
+                    "live_state",
+                    reply_context.get("live_state", {}),
+                )
+            )
+            owner_id = str(turn.get("owner_id") or "未知")
             lines.extend(
                 [
                     "",
                     "【本次弹幕】",
-                    f"观众：{viewer.get('nickname', '未知')} "
-                    f"({viewer.get('platform', '未知')}:{viewer.get('user_id', '未知')})",
-                    f"房间：{viewer.get('room_id', '未知')}",
+                    f"观众昵称（已发送为 n）：{nickname}",
+                    f"本地路由（未发送给 LLM）：{owner_id}；房间 {self.roomId}",
                     f"弹幕：{message or '无'}",
                     f"场次：{turn.get('session_id', '未知')}",
                     "",
                     "【本次新增发送、不会进入角色前缀缓存】",
-                    "当前观众身份、当前弹幕、该 UID 最近 24 小时对话、"
-                    "该 UID 长期记忆、公开直播状态。",
+                    "紧凑协议：n=昵称、h=最近对话、m=长期记忆、"
+                    "s=非空公开直播状态、q=当前弹幕。",
+                    "平台、UID、房间号只用于本地隔离与路由，不发送给 LLM。",
                     "",
                     "最近对话（仅当前 UID，跨场次回看 24 小时，"
                     f"最多 {self.recentDialogueTurns} 组；"
@@ -576,9 +603,15 @@ class LiveConsoleBackend(QObject):
             )
             if isinstance(recent, list) and recent:
                 for index, item in enumerate(recent, 1):
-                    item = item if isinstance(item, dict) else {}
-                    lines.append(f"  {index}. 观众：{item.get('viewer', '')}")
-                    lines.append(f"     Nyx：{item.get('assistant', '')}")
+                    if isinstance(item, (list, tuple)) and len(item) >= 2:
+                        viewer_text, assistant_text = item[0], item[1]
+                    elif isinstance(item, dict):
+                        viewer_text = item.get("viewer", "")
+                        assistant_text = item.get("assistant", "")
+                    else:
+                        viewer_text, assistant_text = "", ""
+                    lines.append(f"  {index}. 观众：{viewer_text}")
+                    lines.append(f"     Nyx：{assistant_text}")
             else:
                 lines.append("  无（该 UID 过去 24 小时内没有已完成对话）")
 
@@ -587,11 +620,14 @@ class LiveConsoleBackend(QObject):
             )
             if isinstance(memories, list) and memories:
                 for index, item in enumerate(memories, 1):
-                    item = item if isinstance(item, dict) else {}
-                    lines.append(
-                        f"  {index}. [{item.get('kind', 'memory')}] "
-                        f"{item.get('content', '')}"
-                    )
+                    if isinstance(item, (list, tuple)) and len(item) >= 2:
+                        memory_kind, memory_content = item[0], item[1]
+                    elif isinstance(item, dict):
+                        memory_kind = item.get("kind", "memory")
+                        memory_content = item.get("content", "")
+                    else:
+                        memory_kind, memory_content = "memory", ""
+                    lines.append(f"  {index}. [{memory_kind}] {memory_content}")
             else:
                 lines.append("  无")
 
@@ -718,7 +754,8 @@ class LiveConsoleBackend(QObject):
                 "last_usage_message_id": previous_cache.get("last_usage_message_id"),
                 "note": (
                     "重置上下文不会调用 LLM；一键开播创建角色 system 前缀缓存，"
-                    "每条弹幕只携带 previous_response_id 和当前 UID 动态输入；"
+                    "每条弹幕只携带 previous_response_id，以及当前 UID 在本地筛选出的"
+                    " n/h/m/s/q 紧凑动态输入（不含平台、UID、房间标识）；"
                     "下播立即删除，expire_at 仅用于进程崩溃后的费用上限。"
                 ),
             },
@@ -1089,7 +1126,10 @@ class LiveConsoleBackend(QObject):
                     cache.update(
                         {
                             "explicit_enabled": True,
-                            "configured_content": "角色 system：人设、固定回复规则、语义动作协议",
+                            "configured_content": (
+                                "角色 system：人设、固定回复规则、"
+                                "紧凑动态字段协议、语义动作协议"
+                            ),
                             "response_id": self._active_prefix_cache_id,
                             "expire_at": event.get("expire_at"),
                             "delete_confirmed": False,
