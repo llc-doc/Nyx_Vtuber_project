@@ -1,5 +1,6 @@
 import json
 
+from ai_vtuber import live_console as live_console_module
 from ai_vtuber.live_console import (
     LiveConsoleBackend,
     _missing_api_credentials,
@@ -24,14 +25,31 @@ def test_env_update_preserves_secrets_and_removes_updated_duplicates(tmp_path):
     assert "SONG_OUTPUT_VOLUME=0.8" in text
 
 
-def test_model_profiles_expose_bound_context():
-    profiles = discover_model_profiles({})
+def test_model_profiles_expose_bound_context_without_private_assets(tmp_path):
+    settings_dir = tmp_path / "profiles"
+    settings_dir.mkdir()
+    memory_path = tmp_path / "synthetic.sqlite3"
+    memory_path.touch()
+    (settings_dir / "SyntheticModel.json").write_text(
+        json.dumps(
+            {
+                "model_name": "SyntheticModel",
+                "character_prompt": "Synthetic test persona.",
+                "memory_db": str(memory_path),
+                "hotkeys": {"wave": "SyntheticWave"},
+                "toggle_actions": ["wave"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with patch.object(live_console_module, "MODEL_SETTINGS_DIR", settings_dir):
+        profiles = discover_model_profiles({})
     by_id = {profile["id"]: profile for profile in profiles}
-    nyx = by_id["NO.2 - CN"]
-    assert nyx["personaReady"]
-    assert nyx["actionCount"] > 0
-    assert nyx["expressionCount"] > 0
-    assert nyx["memory"].endswith("memory_no2_cn.sqlite3")
+    synthetic = by_id["SyntheticModel"]
+    assert synthetic["personaReady"]
+    assert synthetic["actionCount"] == 1
+    assert synthetic["expressionCount"] == 1
+    assert synthetic["memory"] == str(memory_path)
 
 
 def test_api_credentials_follow_selected_cloud_routes():
