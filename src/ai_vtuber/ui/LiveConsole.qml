@@ -378,6 +378,53 @@ ApplicationWindow {
                         }
                     }
 
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            AppText {
+                                text: "24 小时跨场次对话"
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+                            AppText {
+                                text: "同一角色、同一 UID；开播时锁定"
+                                color: window.textSecondary
+                                font.pixelSize: 9
+                            }
+                        }
+                        GlowButton {
+                            text: "−"
+                            quiet: true
+                            implicitWidth: 34
+                            implicitHeight: 32
+                            enabled: liveBackend.canStartLive
+                                     && liveBackend.recentDialogueTurns > 2
+                            onClicked: liveBackend.setRecentDialogueTurns(
+                                           liveBackend.recentDialogueTurns - 1)
+                        }
+                        AppText {
+                            text: liveBackend.recentDialogueTurns + " 组"
+                            color: window.cyan
+                            font.pixelSize: 12
+                            font.weight: Font.Bold
+                            Layout.minimumWidth: 42
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                        GlowButton {
+                            text: "+"
+                            quiet: true
+                            implicitWidth: 34
+                            implicitHeight: 32
+                            enabled: liveBackend.canStartLive
+                                     && liveBackend.recentDialogueTurns < 10
+                            onClicked: liveBackend.setRecentDialogueTurns(
+                                           liveBackend.recentDialogueTurns + 1)
+                        }
+                    }
+
                     GlowButton {
                         Layout.fillWidth: true
                         text: "首次开播 / 重置上下文"

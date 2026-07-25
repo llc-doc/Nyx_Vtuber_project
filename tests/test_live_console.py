@@ -126,6 +126,9 @@ def test_qml_exposes_nyx_brand_themes_and_real_diagnostics():
     assert 'text: "原始 JSON"' in qml
     assert "liveBackend.diagnosticsText" in qml
     assert "liveBackend.temporaryCacheStatus" in qml
+    assert "24 小时跨场次对话" in qml
+    assert "liveBackend.recentDialogueTurns" in qml
+    assert "liveBackend.setRecentDialogueTurns" in qml
 
 
 def test_cache_token_finder_handles_nested_provider_usage():
@@ -194,9 +197,22 @@ def test_diagnostics_summary_explains_cache_hit_and_dynamic_uid_context():
     assert "与缓存根一致" in summary
     assert "测试观众 (bilibili:synthetic-user)" in summary
     assert "不过今天出不了门，只能继续干活" in summary
-    assert "最近对话（仅当前 UID，共 2 组）" in summary
+    assert (
+        "最近对话（仅当前 UID，跨场次回看 24 小时，"
+        "最多 2 组；本次召回 2 组）"
+    ) in summary
     assert "[preference] 测试观众喜欢草莓" in summary
     assert backend.temporaryCacheStatus == "已命中 592/762 tokens（77.7%）"
+
+
+def test_recent_dialogue_turn_ui_setting_is_clamped_before_live():
+    backend = LiveConsoleBackend()
+    backend.setRecentDialogueTurns(1)
+    assert backend.recentDialogueTurns == 2
+    assert backend._env["MEMORY_RECENT_DIALOGUE_TURNS"] == "2"
+    backend.setRecentDialogueTurns(99)
+    assert backend.recentDialogueTurns == 10
+    assert backend._env["MEMORY_RECENT_DIALOGUE_TURNS"] == "10"
 
 
 def test_reset_context_sends_nothing_to_llm_and_creates_no_cache(tmp_path):

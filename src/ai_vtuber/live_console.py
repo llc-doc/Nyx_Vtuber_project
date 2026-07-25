@@ -348,6 +348,18 @@ class LiveConsoleBackend(QObject):
     def roomId(self) -> str:
         return self._env.get("BILIBILI_ROOM_ID", "")
 
+    @Property(int, notify=configurationChanged)
+    def recentDialogueTurns(self) -> int:
+        return max(
+            2,
+            min(
+                10,
+                self._token_count(
+                    self._env.get("MEMORY_RECENT_DIALOGUE_TURNS", "2")
+                ),
+            ),
+        )
+
     @Property(str, notify=configurationChanged)
     def uiTheme(self) -> str:
         value = self._env.get("UI_THEME", "default").strip().lower()
@@ -554,9 +566,12 @@ class LiveConsoleBackend(QObject):
                     f"场次：{turn.get('session_id', '未知')}",
                     "",
                     "【本次新增发送、不会进入角色前缀缓存】",
-                    "当前观众身份、当前弹幕、该 UID 最近对话、该 UID 长期记忆、公开直播状态。",
+                    "当前观众身份、当前弹幕、该 UID 最近 24 小时对话、"
+                    "该 UID 长期记忆、公开直播状态。",
                     "",
-                    f"最近对话（仅当前 UID，共 {len(recent) if isinstance(recent, list) else 0} 组）：",
+                    "最近对话（仅当前 UID，跨场次回看 24 小时，"
+                    f"最多 {self.recentDialogueTurns} 组；"
+                    f"本次召回 {len(recent) if isinstance(recent, list) else 0} 组）：",
                 ]
             )
             if isinstance(recent, list) and recent:
@@ -565,7 +580,7 @@ class LiveConsoleBackend(QObject):
                     lines.append(f"  {index}. 观众：{item.get('viewer', '')}")
                     lines.append(f"     Nyx：{item.get('assistant', '')}")
             else:
-                lines.append("  无（这是该 UID 本场首次普通弹幕）")
+                lines.append("  无（该 UID 过去 24 小时内没有已完成对话）")
 
             lines.append(
                 f"长期记忆（仅当前 UID，共 {len(memories) if isinstance(memories, list) else 0} 条）："
@@ -758,6 +773,15 @@ class LiveConsoleBackend(QObject):
     def setChat(self, provider: str, room_id: str) -> None:
         self._env["CHAT_INPUT_PROVIDER"] = provider.strip()
         self._env["BILIBILI_ROOM_ID"] = room_id.strip()
+        self.configurationChanged.emit()
+
+    @Slot(int)
+    def setRecentDialogueTurns(self, turns: int) -> None:
+        if not self.canStartLive:
+            self.toast.emit("最近对话组数只能在开播前修改", "warning")
+            return
+        normalized = max(2, min(10, int(turns)))
+        self._env["MEMORY_RECENT_DIALOGUE_TURNS"] = str(normalized)
         self.configurationChanged.emit()
 
     @Slot(float)

@@ -1,6 +1,6 @@
 import json
 import io
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import urllib.error
 from unittest.mock import patch
 
@@ -76,6 +76,73 @@ def test_session_context_is_scoped_to_current_uid(tmp_path):
         {"viewer": "我喜欢草莓蛋糕", "assistant": "记得"}
     ]
     assert context["viewer_memories"] == []
+    store.close()
+
+
+def test_recent_dialogue_crosses_sessions_but_stays_uid_profile_and_24h_scoped(
+    tmp_path,
+):
+    store = MemoryStore(tmp_path / "memory.sqlite3")
+    now = datetime.now(timezone.utc)
+
+    history_session = store.start_session("SyntheticProfile", "100")
+    history = (
+        ("old", "超过一天", "旧回复", "u1", 25),
+        ("r1", "二十三小时前", "回复一", "u1", 23),
+        ("r2", "两小时前", "回复二", "u1", 2),
+        ("r3", "一小时前", "回复三", "u1", 1),
+        ("other-user", "其他观众", "其他回复", "u2", 0.5),
+    )
+    for message_id, viewer_text, reply, user_id, hours_ago in history:
+        item = message(
+            history_session,
+            message_id,
+            user_id,
+            "测试观众",
+            viewer_text,
+        )
+        store.record_message(item)
+        store.record_reply(item.message_id, reply)
+        created_at = (now - timedelta(hours=hours_ago)).isoformat(
+            timespec="seconds"
+        )
+        store.connection.execute(
+            "UPDATE live_messages SET created_at=? WHERE message_id=?",
+            (created_at, message_id),
+        )
+    store.finish_session(history_session)
+
+    other_profile_session = store.start_session("OtherProfile", "100")
+    other_profile = message(
+        other_profile_session,
+        "other-profile",
+        "u1",
+        "测试观众",
+        "其他角色的对话",
+    )
+    store.record_message(other_profile)
+    store.record_reply(other_profile.message_id, "不应召回")
+    store.finish_session(other_profile_session)
+
+    current_session = store.start_session("SyntheticProfile", "100")
+    current = message(
+        current_session,
+        "current",
+        "u1",
+        "测试观众",
+        "今天第一次在新场次发言",
+    )
+    store.record_message(current)
+    context = store.build_reply_context(
+        current,
+        "SyntheticProfile",
+        recent_turns=2,
+    )
+
+    assert context["recent_dialogue"] == [
+        {"viewer": "两小时前", "assistant": "回复二"},
+        {"viewer": "一小时前", "assistant": "回复三"},
+    ]
     store.close()
 
 
@@ -294,6 +361,13 @@ def test_blank_memory_base_url_falls_back_to_ark(monkeypatch):
     monkeypatch.setenv("MEMORY_LLM_BASE_URL", "")
 
     assert Settings.from_env().memory_llm_base_url == "https://ark.example/api/v3"
+
+
+def test_recent_dialogue_turn_setting_is_clamped_to_ui_range(monkeypatch):
+    monkeypatch.setenv("MEMORY_RECENT_DIALOGUE_TURNS", "1")
+    assert Settings.from_env().memory_recent_dialogue_turns == 2
+    monkeypatch.setenv("MEMORY_RECENT_DIALOGUE_TURNS", "99")
+    assert Settings.from_env().memory_recent_dialogue_turns == 10
 
 
 def test_memory_api_permission_error_is_structured():

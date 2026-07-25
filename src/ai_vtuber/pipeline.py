@@ -49,7 +49,9 @@ class VtuberPipeline:
         self.profile_id = profile_id
         self.session_id = session_id
         self.room_id = room_id
-        self.recent_dialogue_turns = max(0, int(recent_dialogue_turns))
+        self.recent_dialogue_turns = max(
+            2, min(10, int(recent_dialogue_turns))
+        )
         self.memory_recall_limit = max(0, int(memory_recall_limit))
         self.idle_timeout_seconds = idle_timeout_seconds
         self.idle_interval_seconds = idle_interval_seconds

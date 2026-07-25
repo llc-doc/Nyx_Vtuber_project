@@ -158,7 +158,11 @@ class Settings:
             memory_auto_maintain=os.getenv("MEMORY_AUTO_MAINTAIN", "1").lower()
             not in {"0", "false", "no"},
             memory_recent_dialogue_turns=max(
-                0, int(os.getenv("MEMORY_RECENT_DIALOGUE_TURNS", "2"))
+                2,
+                min(
+                    10,
+                    int(os.getenv("MEMORY_RECENT_DIALOGUE_TURNS", "2")),
+                ),
             ),
             memory_recall_limit=max(0, int(os.getenv("MEMORY_RECALL_LIMIT", "5"))),
             local_tts_model_dir=Path(os.getenv("LOCAL_TTS_MODEL_DIR", "models/kokoro-v1.1-zh")),

@@ -132,6 +132,7 @@ ARK_PREFIX_CACHE_MAX_SECONDS=43200
 MEMORY_LLM_MODEL=doubao-seed-2-0-mini-260428
 MEMORY_LLM_THINKING=disabled
 MEMORY_AUTO_MAINTAIN=1
+# 最近 24 小时跨场次对话上限；控制台可在开播前设置 2-10 组
 MEMORY_RECENT_DIALOGUE_TURNS=2
 MEMORY_RECALL_LIMIT=5
 
@@ -263,7 +264,8 @@ LLM 使用动作标记，例如：
 记忆系统只保留一条运行路线：
 
 1. 直播期间按 Bilibili UID 持久化原始弹幕与 AI 回复；
-2. 主 LLM 只接收当前观众最近 2 组场次对话和已确认长期记忆 Top-K；
+2. 主 LLM 只接收当前角色下、当前 UID 最近 24 小时的跨场次已完成对话；上限可在
+   控制台开播前设置为 2–10 组，同时召回该 UID 已确认长期记忆 Top-K；
 3. 直播期间不调用记忆提取模型；
 4. 下播后由独立的 `doubao-seed-2-0-mini-260428` 按观众整理整场记录；
 5. 所有结果通过证据、UID、敏感信息和结构校验后，才在一个 SQLite 事务中提交；

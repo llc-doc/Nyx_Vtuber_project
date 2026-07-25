@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -16,6 +16,9 @@ from .chat_input import ChatMessage
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+RECENT_DIALOGUE_WINDOW_HOURS = 24
 
 
 def _query_terms(text: str) -> tuple[str, ...]:
@@ -79,6 +82,10 @@ class MemoryStore:
             );
             CREATE INDEX IF NOT EXISTS idx_live_messages_owner
                 ON live_messages(session_id, platform, user_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_live_messages_viewer_time
+                ON live_messages(platform, user_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_live_sessions_profile
+                ON live_sessions(profile_id, started_at DESC);
 
             CREATE TABLE IF NOT EXISTS memories_v2 (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -249,22 +256,38 @@ class MemoryStore:
         )
         self.connection.commit()
 
-    def recent_dialogue(self, message: ChatMessage, limit: int = 2) -> list[dict[str, str]]:
+    def recent_dialogue(
+        self,
+        message: ChatMessage,
+        profile_id: str,
+        limit: int = 2,
+        window_hours: int = RECENT_DIALOGUE_WINDOW_HOURS,
+    ) -> list[dict[str, str]]:
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(hours=max(24, int(window_hours)))).isoformat(
+            timespec="seconds"
+        )
+        current_time = now.isoformat(timespec="seconds")
         rows = self.connection.execute(
             """
-            SELECT message_text, assistant_text
-              FROM live_messages
-             WHERE session_id=? AND platform=? AND user_id=?
-               AND assistant_text IS NOT NULL AND message_id != ?
-             ORDER BY rowid DESC
+            SELECT m.message_text, m.assistant_text
+              FROM live_messages AS m
+              JOIN live_sessions AS s ON s.id=m.session_id
+             WHERE s.profile_id=? AND m.platform=? AND m.user_id=?
+               AND m.assistant_text IS NOT NULL AND m.assistant_text != ''
+               AND m.message_id != ?
+               AND m.created_at >= ? AND m.created_at <= ?
+             ORDER BY m.created_at DESC, m.rowid DESC
              LIMIT ?
             """,
             (
-                message.session_id,
+                profile_id,
                 message.platform,
                 message.user_id,
                 message.message_id,
-                max(0, int(limit)),
+                cutoff,
+                current_time,
+                max(0, min(10, int(limit))),
             ),
         ).fetchall()
         return [
@@ -317,11 +340,15 @@ class MemoryStore:
         memory_limit: int = 5,
     ) -> dict[str, Any]:
         session = self.connection.execute(
-            "SELECT id FROM live_sessions WHERE id=?",
+            "SELECT id, profile_id FROM live_sessions WHERE id=?",
             (message.session_id,),
         ).fetchone()
         if session is None:
             raise ValueError(f"unknown live session: {message.session_id}")
+        if session["profile_id"] != profile_id:
+            raise ValueError(
+                f"session profile mismatch: {session['profile_id']} != {profile_id}"
+            )
         memories = self.recall(
             profile_id,
             message.owner_id,
@@ -330,7 +357,12 @@ class MemoryStore:
             limit=memory_limit,
         )
         return {
-            "recent_dialogue": self.recent_dialogue(message, recent_turns),
+            "recent_dialogue": self.recent_dialogue(
+                message,
+                profile_id,
+                recent_turns,
+                window_hours=RECENT_DIALOGUE_WINDOW_HOURS,
+            ),
             "viewer_memories": [
                 {
                     "id": item.id,
