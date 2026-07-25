@@ -336,24 +336,24 @@ def test_compact_dynamic_input_preserves_content_and_only_sends_nonempty_state()
         "doubao-seed-2-0-lite-260428",
     )
     message = ChatMessage(
-        "猫橙www",
+        "测试观众",
         "不过今天出不了门，只能继续干活",
         "bilibili",
-        "3617302",
-        "36418078",
+        "synthetic-room",
+        "synthetic-user",
         "m1",
         "s1",
     )
     context = {
         "recent_dialogue": [
-            {"viewer": "早上好", "assistant": "早上好呀猫橙！"},
+            {"viewer": "早上好", "assistant": "早上好呀！"},
             {"viewer": "今天天气确实不错", "assistant": "很适合散步呀！"},
         ],
         "viewer_memories": [
             {
                 "id": 1,
                 "kind": "relationship",
-                "content": "观众猫橙向AI VTuber表达了喜欢",
+                "content": "测试观众向 AI VTuber 表达了喜欢",
                 "importance": 3,
             }
         ],
@@ -362,12 +362,12 @@ def test_compact_dynamic_input_preserves_content_and_only_sends_nonempty_state()
 
     dynamic = json.loads(engine._dynamic_input(message, context))
     assert dynamic == {
-        "n": "猫橙www",
+        "n": "测试观众",
         "h": [
-            ["早上好", "早上好呀猫橙！"],
+            ["早上好", "早上好呀！"],
             ["今天天气确实不错", "很适合散步呀！"],
         ],
-        "m": [["relationship", "观众猫橙向AI VTuber表达了喜欢"]],
+        "m": [["relationship", "测试观众向 AI VTuber 表达了喜欢"]],
         "s": {"topic": "代码调试"},
         "q": "不过今天出不了门，只能继续干活",
     }
