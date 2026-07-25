@@ -120,7 +120,10 @@ def test_qml_exposes_nyx_brand_themes_and_real_diagnostics():
     assert "NYX LIVE 0.5" in qml
     assert 'model: ["默认", "白天", "夜晚"]' in qml
     assert "liveBackend.setUiTheme" in qml
-    assert "真实记忆与 LLM 请求透视" in qml
+    assert "缓存、记忆与 LLM 请求透视" in qml
+    assert "liveBackend.diagnosticsSummaryText" in qml
+    assert 'text: "可读摘要"' in qml
+    assert 'text: "原始 JSON"' in qml
     assert "liveBackend.diagnosticsText" in qml
     assert "liveBackend.temporaryCacheStatus" in qml
 
@@ -130,6 +133,70 @@ def test_cache_token_finder_handles_nested_provider_usage():
         {"input_tokens_details": {"cached_tokens": 321}}
     ) == 321
     assert LiveConsoleBackend._find_cached_tokens({}) == 0
+
+
+def test_diagnostics_summary_explains_cache_hit_and_dynamic_uid_context():
+    backend = LiveConsoleBackend()
+    root_id = "resp_021784943064839274564af00b8ed8c9fdfc012f24960793a02c9"
+    dynamic_payload = {
+        "live_state": {},
+        "viewer": {
+            "platform": "bilibili",
+            "room_id": "synthetic-room",
+            "user_id": "synthetic-user",
+            "nickname": "测试观众",
+        },
+        "recent_viewer_dialogue": [
+            {"viewer": "早上好", "assistant": "早上好呀！"},
+            {"viewer": "今天天气不错", "assistant": "很适合散步。"},
+        ],
+        "viewer_memories": [
+            {
+                "id": 1,
+                "kind": "preference",
+                "content": "测试观众喜欢草莓",
+                "importance": 3,
+            }
+        ],
+        "message": "不过今天出不了门，只能继续干活",
+    }
+    backend._diagnostics = {
+        "latest_live_turn": {
+            "session_id": "synthetic-session",
+            "raw_danmaku": dynamic_payload["message"],
+            "request": {
+                "previous_response_id": root_id,
+                "input": [
+                    {
+                        "role": "user",
+                        "content": json.dumps(dynamic_payload, ensure_ascii=False),
+                    }
+                ],
+            },
+        },
+        "temporary_cache": {
+            "explicit_enabled": True,
+            "response_id": root_id,
+            "last_usage": {
+                "input_tokens": 762,
+                "output_tokens": 59,
+                "input_tokens_details": {"cached_tokens": 592},
+            },
+            "last_cached_tokens": 592,
+        },
+    }
+
+    summary = backend.diagnosticsSummaryText
+    assert "已命中角色前缀缓存" in summary
+    assert "命中对象：角色 system 前缀" in summary
+    assert "已缓存输入：592 tokens（77.7%）" in summary
+    assert "未缓存输入：170 tokens" in summary
+    assert "与缓存根一致" in summary
+    assert "测试观众 (bilibili:synthetic-user)" in summary
+    assert "不过今天出不了门，只能继续干活" in summary
+    assert "最近对话（仅当前 UID，共 2 组）" in summary
+    assert "[preference] 测试观众喜欢草莓" in summary
+    assert backend.temporaryCacheStatus == "已命中 592/762 tokens（77.7%）"
 
 
 def test_reset_context_sends_nothing_to_llm_and_creates_no_cache(tmp_path):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 import socket
 import sys
@@ -417,14 +418,204 @@ class LiveConsoleBackend(QObject):
     def diagnosticsText(self) -> str:
         return json.dumps(self._diagnostics, ensure_ascii=False, indent=2)
 
+    @staticmethod
+    def _short_response_id(value: Any) -> str:
+        response_id = str(value or "").strip()
+        if len(response_id) <= 28:
+            return response_id or "无"
+        return f"{response_id[:16]}…{response_id[-8:]}"
+
+    @staticmethod
+    def _token_count(value: Any) -> int:
+        try:
+            return max(0, int(value or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _diagnostics_summary(self) -> str:
+        diagnostics = self._diagnostics
+        cache = diagnostics.get("temporary_cache", {})
+        turn = diagnostics.get("latest_live_turn") or {}
+        request = turn.get("request") if isinstance(turn, dict) else {}
+        request = request if isinstance(request, dict) else {}
+        usage = cache.get("last_usage", {})
+        usage = usage if isinstance(usage, dict) else {}
+
+        input_tokens = self._token_count(usage.get("input_tokens"))
+        cached_tokens = self._token_count(cache.get("last_cached_tokens"))
+        if not cached_tokens:
+            cached_tokens = self._find_cached_tokens(usage)
+        uncached_tokens = max(0, input_tokens - cached_tokens)
+        output_tokens = self._token_count(usage.get("output_tokens"))
+        hit_rate = (
+            f"{cached_tokens / input_tokens * 100:.1f}%"
+            if input_tokens
+            else "等待首条用量"
+        )
+
+        cache_root = str(cache.get("response_id") or "")
+        request_root = str(request.get("previous_response_id") or "")
+        same_root = bool(cache_root and request_root and cache_root == request_root)
+        explicit = bool(cache.get("explicit_enabled"))
+        deleted = bool(cache.get("delete_confirmed"))
+        if cached_tokens and same_root:
+            cache_state = "✅ 已命中角色前缀缓存"
+        elif cached_tokens:
+            cache_state = "⚠ 服务端报告缓存命中，但当前根 ID 需要核对"
+        elif explicit:
+            cache_state = "⏳ 角色前缀已创建，等待首条弹幕返回用量"
+        elif deleted:
+            cache_state = "✓ 本场角色前缀已在下播时删除"
+        else:
+            cache_state = "— 当前没有运行中的显式角色前缀"
+
+        lines = [
+            "【缓存命中】",
+            f"状态：{cache_state}",
+            "命中对象：角色 system 前缀（作为一个整体缓存）",
+            "  • character_prompt：角色人设",
+            "  • 固定中文口语回复规则",
+            "  • <ACT:emotion.intent.intensity[.style]> 动作协议",
+            "说明：方舟只返回整段前缀的 cached_tokens，不提供上述三部分各自的 token 拆分。",
+            f"缓存根：{self._short_response_id(cache_root)}",
+            f"本次请求引用：{self._short_response_id(request_root)}"
+            + ("（与缓存根一致）" if same_root else ""),
+        ]
+        if input_tokens or output_tokens:
+            lines.extend(
+                [
+                    "",
+                    "【本次 Token 分解】",
+                    f"主模型输入：{input_tokens} tokens",
+                    f"  • 已缓存输入：{cached_tokens} tokens（{hit_rate}）",
+                    f"  • 未缓存输入：{uncached_tokens} tokens"
+                    "（当前 UID 动态 JSON、消息包装等）",
+                    f"主模型输出：{output_tokens} tokens",
+                ]
+            )
+
+        expire_at = self._token_count(cache.get("expire_at"))
+        if expire_at:
+            try:
+                expire_text = datetime.fromtimestamp(expire_at).astimezone().strftime(
+                    "%Y-%m-%d %H:%M:%S %Z"
+                )
+            except (OSError, OverflowError, ValueError):
+                expire_text = str(expire_at)
+            lines.extend(
+                [
+                    f"安全到期：{expire_text}",
+                    "正常下播会立即删除；该时间只用于崩溃或断网后的费用上限。",
+                ]
+            )
+
+        payload: dict[str, Any] = {}
+        request_input = request.get("input", [])
+        if isinstance(request_input, list) and request_input:
+            first_input = request_input[0]
+            if isinstance(first_input, dict):
+                content = first_input.get("content", "")
+                if isinstance(content, str):
+                    try:
+                        parsed = json.loads(content)
+                    except json.JSONDecodeError:
+                        parsed = {}
+                    if isinstance(parsed, dict):
+                        payload = parsed
+
+        if turn:
+            viewer = payload.get("viewer", {})
+            viewer = viewer if isinstance(viewer, dict) else {}
+            reply_context = turn.get("reply_context", {})
+            reply_context = (
+                reply_context if isinstance(reply_context, dict) else {}
+            )
+            message = str(payload.get("message") or turn.get("raw_danmaku") or "")
+            recent = payload.get(
+                "recent_viewer_dialogue",
+                reply_context.get("recent_dialogue", []),
+            )
+            memories = payload.get(
+                "viewer_memories",
+                reply_context.get("viewer_memories", []),
+            )
+            live_state = payload.get(
+                "live_state",
+                reply_context.get("live_state", {}),
+            )
+            lines.extend(
+                [
+                    "",
+                    "【本次弹幕】",
+                    f"观众：{viewer.get('nickname', '未知')} "
+                    f"({viewer.get('platform', '未知')}:{viewer.get('user_id', '未知')})",
+                    f"房间：{viewer.get('room_id', '未知')}",
+                    f"弹幕：{message or '无'}",
+                    f"场次：{turn.get('session_id', '未知')}",
+                    "",
+                    "【本次新增发送、不会进入角色前缀缓存】",
+                    "当前观众身份、当前弹幕、该 UID 最近对话、该 UID 长期记忆、公开直播状态。",
+                    "",
+                    f"最近对话（仅当前 UID，共 {len(recent) if isinstance(recent, list) else 0} 组）：",
+                ]
+            )
+            if isinstance(recent, list) and recent:
+                for index, item in enumerate(recent, 1):
+                    item = item if isinstance(item, dict) else {}
+                    lines.append(f"  {index}. 观众：{item.get('viewer', '')}")
+                    lines.append(f"     Nyx：{item.get('assistant', '')}")
+            else:
+                lines.append("  无（这是该 UID 本场首次普通弹幕）")
+
+            lines.append(
+                f"长期记忆（仅当前 UID，共 {len(memories) if isinstance(memories, list) else 0} 条）："
+            )
+            if isinstance(memories, list) and memories:
+                for index, item in enumerate(memories, 1):
+                    item = item if isinstance(item, dict) else {}
+                    lines.append(
+                        f"  {index}. [{item.get('kind', 'memory')}] "
+                        f"{item.get('content', '')}"
+                    )
+            else:
+                lines.append("  无")
+
+            if live_state:
+                lines.append(
+                    "公开直播状态："
+                    + json.dumps(live_state, ensure_ascii=False, separators=(",", ":"))
+                )
+            else:
+                lines.append("公开直播状态：无")
+        else:
+            lines.extend(
+                [
+                    "",
+                    "【本次弹幕】",
+                    "尚未收到进入主 LLM 的真实普通弹幕。",
+                    "重置上下文不会发送 LLM 请求；开播并收到弹幕后这里会自动更新。",
+                ]
+            )
+        return "\n".join(lines)
+
+    @Property(str, notify=diagnosticsChanged)
+    def diagnosticsSummaryText(self) -> str:
+        return self._diagnostics_summary()
+
     @Property(str, notify=diagnosticsChanged)
     def temporaryCacheStatus(self) -> str:
         cache = self._diagnostics.get("temporary_cache", {})
+        cached_tokens = self._token_count(cache.get("last_cached_tokens"))
+        usage = cache.get("last_usage", {})
+        usage = usage if isinstance(usage, dict) else {}
+        input_tokens = self._token_count(usage.get("input_tokens"))
+        if cache.get("explicit_enabled") and cached_tokens and input_tokens:
+            rate = cached_tokens / input_tokens * 100
+            return f"已命中 {cached_tokens}/{input_tokens} tokens（{rate:.1f}%）"
         if cache.get("explicit_enabled"):
-            return "显式前缀缓存运行中"
+            return "角色前缀已创建，等待首条用量"
         if cache.get("delete_confirmed"):
             return "已在下播时删除"
-        cached_tokens = int(cache.get("last_cached_tokens") or 0)
         if cached_tokens:
             return f"服务端报告命中 {cached_tokens} tokens"
         return "未显式启用（无临时缓存内容）"
@@ -509,6 +700,7 @@ class LiveConsoleBackend(QObject):
                 "delete_confirmed": previous_cache.get("delete_confirmed", False),
                 "last_usage": previous_cache.get("last_usage", {}),
                 "last_cached_tokens": previous_cache.get("last_cached_tokens", 0),
+                "last_usage_message_id": previous_cache.get("last_usage_message_id"),
                 "note": (
                     "重置上下文不会调用 LLM；一键开播创建角色 system 前缀缓存，"
                     "每条弹幕只携带 previous_response_id 和当前 UID 动态输入；"
@@ -851,12 +1043,17 @@ class LiveConsoleBackend(QObject):
                 if event.get("event") == "llm_request":
                     self._diagnostics["phase"] = "real_live_turn"
                     self._diagnostics["latest_live_turn"] = event
+                    cache = self._diagnostics.setdefault("temporary_cache", {})
+                    cache["last_usage"] = {}
+                    cache["last_cached_tokens"] = 0
+                    cache["last_usage_message_id"] = None
                     self.diagnosticsChanged.emit()
                 elif event.get("event") == "llm_usage":
                     usage = event.get("usage", {})
                     cache = self._diagnostics.setdefault("temporary_cache", {})
                     cache["last_usage"] = usage
                     cache["last_cached_tokens"] = self._find_cached_tokens(usage)
+                    cache["last_usage_message_id"] = event.get("message_id")
                     self.diagnosticsChanged.emit()
                 elif event.get("event") == "prefix_cache_create_request":
                     self._diagnostics["phase"] = "prefix_cache_creating"
@@ -873,6 +1070,9 @@ class LiveConsoleBackend(QObject):
                             "expire_at": event.get("expire_at"),
                             "delete_confirmed": False,
                             "creation_usage": event.get("usage", {}),
+                            "last_usage": {},
+                            "last_cached_tokens": 0,
+                            "last_usage_message_id": None,
                         }
                     )
                     self._diagnostics["phase"] = "prefix_cache_ready"

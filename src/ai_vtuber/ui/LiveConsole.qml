@@ -707,6 +707,7 @@ ApplicationWindow {
 
     Popup {
         id: diagnosticsPopup
+        property bool showRaw: false
         x: Math.round((window.width - width) / 2)
         y: Math.round((window.height - height) / 2)
         width: Math.min(980, window.width - 70)
@@ -714,6 +715,7 @@ ApplicationWindow {
         padding: 0
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onOpened: showRaw = false
 
         background: Rectangle {
             color: window.panel
@@ -732,12 +734,12 @@ ApplicationWindow {
                 ColumnLayout {
                     spacing: 2
                     AppText {
-                        text: "真实记忆与 LLM 请求透视"
+                        text: "缓存、记忆与 LLM 请求透视"
                         font.pixelSize: 20
                         font.weight: Font.Bold
                     }
                     AppText {
-                        text: "显示当前数据库和开播进程实际事件；收到弹幕后自动更新为该次真实请求"
+                        text: "默认显示可读结论；收到弹幕后自动更新缓存命中和当前 UID 上下文"
                         color: window.textSecondary
                         font.pixelSize: 11
                     }
@@ -774,6 +776,34 @@ ApplicationWindow {
                 }
             }
 
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                GlowButton {
+                    text: "可读摘要"
+                    quiet: diagnosticsPopup.showRaw
+                    implicitWidth: 92
+                    implicitHeight: 34
+                    onClicked: diagnosticsPopup.showRaw = false
+                }
+                GlowButton {
+                    text: "原始 JSON"
+                    quiet: !diagnosticsPopup.showRaw
+                    implicitWidth: 92
+                    implicitHeight: 34
+                    onClicked: diagnosticsPopup.showRaw = true
+                }
+                AppText {
+                    Layout.fillWidth: true
+                    text: diagnosticsPopup.showRaw
+                          ? "高级排错视图：完整保留服务端事件和请求体"
+                          : "直接区分角色前缀缓存与每条弹幕新增的动态内容"
+                    color: window.textSecondary
+                    font.pixelSize: 10
+                    horizontalAlignment: Text.AlignRight
+                }
+            }
+
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -785,13 +815,19 @@ ApplicationWindow {
                     anchors.margins: 10
                     TextArea {
                         readOnly: true
-                        text: liveBackend.diagnosticsText
+                        text: diagnosticsPopup.showRaw
+                              ? liveBackend.diagnosticsText
+                              : liveBackend.diagnosticsSummaryText
                         color: window.textPrimary
                         selectionColor: window.violet
                         selectedTextColor: window.bg
-                        font.family: "Consolas"
-                        font.pixelSize: 11
-                        wrapMode: TextEdit.WrapAnywhere
+                        font.family: diagnosticsPopup.showRaw
+                                     ? "Consolas"
+                                     : "Microsoft YaHei UI"
+                        font.pixelSize: diagnosticsPopup.showRaw ? 11 : 12
+                        wrapMode: diagnosticsPopup.showRaw
+                                  ? TextEdit.WrapAnywhere
+                                  : TextEdit.WordWrap
                         background: null
                     }
                 }
