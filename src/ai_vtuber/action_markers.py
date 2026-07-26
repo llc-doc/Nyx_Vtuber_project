@@ -1,4 +1,4 @@
-"""Streaming semantic action-marker parsing and non-blocking macro dispatch."""
+"""Streaming ACT/MOTION parsing and non-blocking local macro dispatch."""
 
 from __future__ import annotations
 
@@ -9,12 +9,25 @@ import re
 import time
 from typing import Awaitable, Callable
 
-from .action_registry import ActionAtom, ActionMacro, ActionRegistry, PerformanceIntent
+from .action_registry import (
+    ActionAtom,
+    ActionMacro,
+    ActionRegistry,
+    MacroStep,
+    PerformanceIntent,
+    PhysicalMotion,
+    ResolvedMacro,
+)
 
 
 PROTECTED_ACTIONS = frozenset({"remove_watermark", "remove_usage_hint"})
-MARKER_RE = re.compile(r"^<ACT:([^>]{1,128})>$", re.IGNORECASE)
-INTERNAL_MARKER_PREFIXES = ("<act:", "<exp:", "<pose:", "<prop:", "<mode:")
+MARKER_RE = re.compile(
+    r"^<(ACT|MOTION):([^>]{1,128})>$",
+    re.IGNORECASE,
+)
+INTERNAL_MARKER_PREFIXES = (
+    "<act:", "<motion:", "<exp:", "<pose:", "<prop:", "<mode:",
+)
 EXPLICIT_ACTION_RE = re.compile(
     r"^/(?:prop|mode)\s+([a-z][a-z0-9_]{0,63})\s+(on|off|toggle|enter|exit)$",
     re.IGNORECASE,
@@ -26,6 +39,7 @@ class ActionMarker:
     kind: str
     action: str
     intent: PerformanceIntent | None = None
+    motion: PhysicalMotion | None = None
 
 
 @dataclass(frozen=True)
@@ -82,7 +96,11 @@ class ActionMarkerParser:
                 candidate = source[:close + 1]
                 match = MARKER_RE.match(candidate)
                 if match:
-                    marker = self._parse_marker(match.group(1).strip(), candidate)
+                    marker = self._parse_marker(
+                        match.group(1).casefold(),
+                        match.group(2).strip(),
+                        candidate,
+                    )
                     if marker is not None:
                         events.append(marker)
                     source = source[close + 1:]
@@ -95,10 +113,26 @@ class ActionMarkerParser:
             source = source[1:]
         return "".join(clean), events
 
-    def _parse_marker(self, raw: str, candidate: str) -> ActionMarker | None:
-        intent = PerformanceIntent.parse(raw)
-        if intent is not None:
-            return ActionMarker("act", intent.key, intent)
+    def _parse_marker(
+        self,
+        marker_kind: str,
+        raw: str,
+        candidate: str,
+    ) -> ActionMarker | None:
+        if marker_kind == "act":
+            intent = PerformanceIntent.parse(raw)
+            if intent is not None:
+                if intent.key != raw.casefold():
+                    self.logger.info(
+                        "ACTION normalized marker=%s normalized=%s",
+                        raw,
+                        intent.key,
+                    )
+                return ActionMarker("act", intent.key, intent=intent)
+        elif marker_kind == "motion":
+            motion = PhysicalMotion.parse(raw)
+            if motion is not None:
+                return ActionMarker("motion", motion.key, motion=motion)
         self.logger.warning("ACTION invalid marker=%s", candidate)
         return None
 
@@ -130,7 +164,12 @@ class ActionDispatcher:
         self.reset_expressions = reset_expressions
         self.logger = logger or logging.getLogger("ai_vtuber")
         self.available = available or (lambda action: True)
-        self._queue: asyncio.Queue[ActionMarker | ExplicitActionCommand | None] = asyncio.Queue(maxsize=32)
+        self._queue: asyncio.Queue[
+            ActionMarker
+            | tuple[ActionMarker, ...]
+            | ExplicitActionCommand
+            | None
+        ] = asyncio.Queue(maxsize=32)
         self._task: asyncio.Task | None = None
         self._expiry_task: asyncio.Task | None = None
         self._macro_tasks: dict[asyncio.Task, ActionMacro] = {}
@@ -155,6 +194,30 @@ class ActionDispatcher:
             self.logger.info("ACTION marker kind=%s action=%s", marker.kind, marker.action)
         except asyncio.QueueFull:
             self.logger.warning("ACTION queue full; dropped action=%s", marker.action)
+
+    def submit_many(self, markers: tuple[ActionMarker, ...]) -> None:
+        """Queue markers attached to one spoken phrase as one composition."""
+        safe = tuple(
+            marker
+            for marker in markers
+            if marker.action not in PROTECTED_ACTIONS
+        )
+        if not safe:
+            return
+        if self._expiry_task and not self._expiry_task.done():
+            self._expiry_task.cancel()
+            self._expiry_task = None
+        try:
+            self._queue.put_nowait(safe)
+            self.logger.info(
+                "ACTION marker_bundle actions=%s",
+                ",".join(marker.action for marker in safe),
+            )
+        except asyncio.QueueFull:
+            self.logger.warning(
+                "ACTION queue full; dropped marker bundle actions=%s",
+                ",".join(marker.action for marker in safe),
+            )
 
     def submit_explicit(self, command: ExplicitActionCommand) -> None:
         """Queue a trusted command; the registry still enforces availability."""
@@ -197,6 +260,10 @@ class ActionDispatcher:
             try:
                 if isinstance(marker, ExplicitActionCommand):
                     await self._run_explicit(marker)
+                elif isinstance(marker, tuple):
+                    await self._start_bundle(marker)
+                elif marker.motion is not None:
+                    await self._start_motion(marker.motion)
                 elif marker.intent is not None:
                     await self._start_intent(marker.intent)
                 else:
@@ -232,6 +299,98 @@ class ActionDispatcher:
         if resolved is None:
             self.logger.info("ACTION_RESOLVE miss intent=%s", intent.key)
             return
+        await self._start_resolved(resolved, "ACTION_RESOLVE")
+
+    async def _start_motion(self, motion: PhysicalMotion) -> None:
+        if self.registry is None:
+            self.logger.warning(
+                "ACTION_MOTION_RESOLVE miss motion=%s reason=no_registry",
+                motion.key,
+            )
+            return
+        resolved = self.registry.resolve_motion(motion)
+        if resolved is None:
+            self.logger.info("ACTION_MOTION_RESOLVE miss motion=%s", motion.key)
+            return
+        await self._start_resolved(resolved, "ACTION_MOTION_RESOLVE")
+
+    async def _start_bundle(self, markers: tuple[ActionMarker, ...]) -> None:
+        """Combine emotion and explicit motion markers for the same phrase.
+
+        Explicit MOTION steps own their motion channels, while ACT expression
+        steps on other channels remain active.  This prevents an ACT intent's
+        generic nod/recoil layer from replacing the literal motion that the
+        spoken phrase claims to perform.
+        """
+        if self.registry is None:
+            self.logger.warning("ACTION_BUNDLE_RESOLVE miss reason=no_registry")
+            return
+        act_resolved: list[ResolvedMacro] = []
+        motion_resolved: list[ResolvedMacro] = []
+        first_intent: PerformanceIntent | None = None
+        for marker in markers:
+            if marker.intent is not None:
+                first_intent = first_intent or marker.intent
+                resolved = self.registry.resolve(marker.intent)
+                if resolved is not None:
+                    act_resolved.append(resolved)
+            elif marker.motion is not None:
+                resolved = self.registry.resolve_motion(marker.motion)
+                if resolved is not None:
+                    motion_resolved.append(resolved)
+        if not act_resolved and not motion_resolved:
+            self.logger.info(
+                "ACTION_BUNDLE_RESOLVE miss actions=%s",
+                ",".join(marker.action for marker in markers),
+            )
+            return
+
+        motion_steps_by_channel: dict[str, tuple[MacroStep, ...]] = {}
+        for resolved in motion_resolved:
+            grouped: dict[str, list[MacroStep]] = {}
+            for step in resolved.macro.steps:
+                atom = self.registry.atom(step.atom_id)
+                if atom is not None:
+                    grouped.setdefault(atom.channel, []).append(step)
+            for channel, steps in grouped.items():
+                motion_steps_by_channel[channel] = tuple(steps)
+        motion_channels = set(motion_steps_by_channel)
+
+        steps: list[MacroStep] = []
+        for resolved in act_resolved:
+            for step in resolved.macro.steps:
+                atom = self.registry.atom(step.atom_id)
+                if atom is not None and atom.channel not in motion_channels:
+                    steps.append(step)
+        for motion_steps in motion_steps_by_channel.values():
+            steps.extend(motion_steps)
+        if not steps:
+            return
+        sources = [*act_resolved, *motion_resolved]
+        macro = ActionMacro(
+            id="bundle." + "+".join(
+                f"{marker.kind}.{marker.action}" for marker in markers
+            ),
+            semantic=first_intent
+            or PerformanceIntent("neutral", "react", "low"),
+            steps=tuple(sorted(steps, key=lambda step: step.at_seconds)),
+            priority=max(item.macro.priority for item in sources),
+            interruptible=all(item.macro.interruptible for item in sources),
+            cooldown_seconds=max(
+                item.macro.cooldown_seconds for item in sources
+            ),
+            verified=True,
+        )
+        await self._start_resolved(
+            ResolvedMacro(macro, "combined_markers"),
+            "ACTION_BUNDLE_RESOLVE",
+        )
+
+    async def _start_resolved(
+        self,
+        resolved: ResolvedMacro,
+        log_event: str,
+    ) -> None:
         macro = resolved.macro
         now = time.monotonic()
         if now - self._last_triggered.get(macro.id, 0.0) < macro.cooldown_seconds:
@@ -250,7 +409,12 @@ class ActionDispatcher:
             task.cancel()
             self.logger.info("ACTION macro_interrupted old=%s new=%s", active_macro.id, macro.id)
         self._last_triggered[macro.id] = now
-        self.logger.info("ACTION_RESOLVE macro=%s resolution=%s", macro.id, resolved.resolution)
+        self.logger.info(
+            "%s macro=%s resolution=%s",
+            log_event,
+            macro.id,
+            resolved.resolution,
+        )
         task = asyncio.create_task(self._run_macro(macro))
         self._macro_tasks[task] = macro
         task.add_done_callback(lambda done: self._macro_tasks.pop(done, None))
@@ -312,6 +476,39 @@ class ActionDispatcher:
         if atom.executor == "hotkey":
             if not self.available(atom.action_id):
                 self.logger.warning("ACTION_STEP unavailable atom=%s action=%s", atom.id, atom.action_id)
+                return
+            if (
+                atom.type == "expression_hotkey"
+                and atom.mode == "toggle"
+                and atom.repeat_count > 1
+            ):
+                timeout = atom.default_hold_seconds if hold_seconds is None else hold_seconds
+                timeout = max(0.2, timeout)
+                self._active_by_channel[atom.channel] = atom
+                try:
+                    for repeat_index in range(atom.repeat_count):
+                        await self.trigger(atom.action_id)
+                        self._active_by_channel[atom.channel] = atom
+                        self.logger.info(
+                            "ACTION_STEP expression_cycle=%d/%d macro=%s atom=%s",
+                            repeat_index + 1,
+                            atom.repeat_count,
+                            owner_macro_id or "legacy",
+                            atom.id,
+                        )
+                        await asyncio.sleep(timeout)
+                        if self._active_by_channel.get(atom.channel) == atom:
+                            await self.trigger(atom.action_id)
+                            self._active_by_channel.pop(atom.channel, None)
+                        if repeat_index + 1 < atom.repeat_count:
+                            await asyncio.sleep(0.18)
+                finally:
+                    if self._active_by_channel.get(atom.channel) == atom:
+                        await self._deactivate_atom(
+                            atom,
+                            reason="expression_repeat_cancelled",
+                        )
+                self._last_triggered[atom.id] = now
                 return
             await self.trigger(atom.action_id)
         elif atom.executor == "curve":

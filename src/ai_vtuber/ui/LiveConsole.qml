@@ -242,6 +242,16 @@ ApplicationWindow {
                 }
             }
             GlowButton {
+                text: "动作配置"
+                implicitWidth: 98
+                quiet: true
+                enabled: !!currentProfile.configPath
+                onClicked: actionTunerWindow.openForProfile(
+                    currentProfile.configPath,
+                    currentProfile.modelDir || ""
+                )
+            }
+            GlowButton {
                 text: liveBackend.apiSetupComplete ? "API 设置  ✓" : "API 设置  !"
                 implicitWidth: 112
                 quiet: true
@@ -750,6 +760,19 @@ ApplicationWindow {
         function onApiSettingsRequested() {
             apiSettingsPopup.open()
         }
+    }
+
+    Connections {
+        target: actionTunerBackend
+        function onToast(message, kind) {
+            window.toastText = message
+            window.toastKind = kind
+            toast.open()
+        }
+    }
+
+    ActionTunerWindow {
+        id: actionTunerWindow
     }
 
     Popup {

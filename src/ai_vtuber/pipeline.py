@@ -18,6 +18,11 @@ from .action_markers import (
 from .action_registry import ActionRegistry
 from .chat_input import ChatInput, ChatMessage
 from .external_music import ExternalMusicController
+from .idle_performance import (
+    IdlePerformanceEvent,
+    IdlePerformancePlanner,
+    IdlePerformanceSettings,
+)
 from .llm_engine_core import LLMEngine
 from .memory import MemoryStore
 from .output_storage import OutputStorage
@@ -25,6 +30,27 @@ from .singing_controller import SingingController, SongJobState, singing_intro_m
 from .singing_input import is_external_song_command
 from .tts_engine import TTSEngine
 from .vts_controller import VTSController
+
+
+def build_llm_request_inspection(
+    session_id: str,
+    message: ChatMessage,
+    request: dict,
+) -> dict:
+    """Build one non-duplicated diagnostic event for the exact request body.
+
+    The compact request content is the authoritative LLM input.  The source
+    ``reply_context`` and raw message must not be copied alongside it because
+    they contain the same dialogue, memories, and current message in expanded
+    form and make a single API request look like duplicate transmission.
+    """
+    return {
+        "event": "llm_request",
+        "session_id": session_id,
+        "message_id": message.message_id,
+        "owner_id": message.owner_id,
+        "request": request,
+    }
 
 
 class VtuberPipeline:
@@ -36,6 +62,7 @@ class VtuberPipeline:
                  idle_timeout_seconds: float = 5.0, idle_interval_seconds: float = 8.0,
                  idle_actions: tuple[str, ...] = ("smile", "nod", "wave"),
                  idle_recent_window: int = 3,
+                 idle_performance: dict | None = None,
                  singing: SingingController | None = None,
                  song_duck_volume: float = 0.05,
                  song_duck_fade_seconds: float = 1.0,
@@ -57,11 +84,19 @@ class VtuberPipeline:
         self.idle_interval_seconds = idle_interval_seconds
         self.idle_actions = idle_actions
         self.idle_recent_window = max(1, int(idle_recent_window))
+        self.idle_performance = IdlePerformanceSettings.from_mapping(
+            idle_performance,
+            legacy_actions=idle_actions,
+            legacy_idle_after=idle_timeout_seconds,
+            legacy_interval=idle_interval_seconds,
+            legacy_recent_window=idle_recent_window,
+        )
+        self._idle_planner = IdlePerformancePlanner(self.idle_performance)
         self._last_activity = 0.0
         self._last_idle_trigger = 0.0
+        self._next_idle_interval = 0.0
         self._busy = False
-        self._idle_action_index = 0
-        self._idle_recent_actions: list[str] = []
+        self._idle_sequence_generation = 0
         self.singing = singing
         self.song_duck_volume = max(0.0, min(1.0, float(song_duck_volume)))
         self.song_duck_fade_seconds = max(0.0, float(song_duck_fade_seconds))
@@ -166,51 +201,143 @@ class VtuberPipeline:
         self._last_activity = time.monotonic()
         while True:
             await asyncio.sleep(0.5)
-            if not self.idle_actions:
+            if not self.idle_performance.enabled:
                 continue
             if self._busy or self._singing_active:
                 continue
             elapsed = time.monotonic() - self._last_activity
-            if elapsed < self.idle_timeout_seconds:
+            if elapsed < self.idle_performance.idle_after_seconds:
                 continue
             since_last_idle = time.monotonic() - self._last_idle_trigger
-            if self._last_idle_trigger and since_last_idle < self.idle_interval_seconds:
+            if (
+                self._last_idle_trigger
+                and since_last_idle < self._next_idle_interval
+            ):
                 continue
-            available = [
-                action for action in self.idle_actions
-                if action != "clear_expressions" and self.vts.supports_action(action)
-            ]
-            if not available:
+            event = self._idle_planner.choose(self.action_registry)
+            if event is None:
                 continue
-            candidates = [action for action in available if action not in self._idle_recent_actions]
-            if not candidates:
-                self._idle_recent_actions.clear()
-                candidates = available
-            action = candidates[self._idle_action_index % len(candidates)]
-            self._idle_action_index += 1
-            self._idle_recent_actions.append(action)
-            self._idle_recent_actions = self._idle_recent_actions[-self.idle_recent_window:]
-            self._last_idle_trigger = time.monotonic()
-            self.logger.info("IDLE action=%s elapsed=%.1fs", action, elapsed)
+            self._next_idle_interval = event.next_interval_seconds
             try:
-                await self.vts.trigger_action(action)
+                await self._run_idle_event(event, elapsed)
             except Exception:
                 # A transient VTS/API error must not permanently kill the
                 # background idle scheduler.
-                self.logger.exception("IDLE action failed=%s; scheduler continues", action)
+                self.logger.exception("IDLE performance failed; scheduler continues")
+            finally:
+                # The random interval separates complete sequences, not the
+                # first repetitions inside one sequence.
+                self._last_idle_trigger = time.monotonic()
+
+    async def _run_idle_event(
+        self, event: IdlePerformanceEvent, elapsed: float,
+    ) -> None:
+        expression_id = event.expression.id if event.expression else "-"
+        motion_id = event.motion.id if event.motion else "-"
+        self.logger.info(
+            "IDLE_PERFORMANCE expression=%s motion=%s scale=%.2f hold=%.2f "
+            "expression_repeats=%d motion_repeats=%d next=%.1fs elapsed=%.1fs",
+            expression_id,
+            motion_id,
+            event.motion_scale,
+            event.expression_hold_seconds,
+            event.expression_repeats,
+            event.motion_repeats,
+            event.next_interval_seconds,
+            elapsed,
+        )
+        generation = self._idle_sequence_generation
+        activity_marker = self._last_activity
+
+        def may_continue() -> bool:
+            return (
+                generation == self._idle_sequence_generation
+                and activity_marker == self._last_activity
+                and not self._busy
+                and not self._singing_active
+            )
+
+        async def repeat_expression() -> None:
+            if event.expression is None:
+                return
+            reset_expressions = getattr(self.vts, "reset_model_expressions", None)
+            is_active = getattr(self.vts, "is_action_active", None)
+            for repeat_index in range(event.expression_repeats):
+                if not may_continue():
+                    return
+                if callable(reset_expressions):
+                    await reset_expressions()
+                await self.vts.trigger_action(event.expression.action_id)
+                self.logger.info(
+                    "IDLE_PERFORMANCE expression_cycle=%d/%d action=%s",
+                    repeat_index + 1,
+                    event.expression_repeats,
+                    event.expression.action_id,
+                )
+                await asyncio.sleep(max(0.2, event.expression_hold_seconds))
+                if (
+                    may_continue()
+                    and event.expression.mode == "toggle"
+                    and callable(is_active)
+                    and bool(is_active(event.expression.action_id))
+                ):
+                    await self.vts.trigger_action(event.expression.action_id)
+                if repeat_index + 1 < event.expression_repeats:
+                    await asyncio.sleep(0.18)
+
+        async def repeat_motion() -> None:
+            if event.motion is None:
+                return
+            trigger_gesture = getattr(self.vts, "trigger_gesture", None)
+            if not callable(trigger_gesture):
+                return
+            curve = self.action_registry.curves.get(event.motion.curve_id, {})
+            duration = max(
+                0.1, float(curve.get("duration_seconds", event.motion.duration_seconds or 1.0)),
+            )
+            for repeat_index in range(event.motion_repeats):
+                if not may_continue():
+                    return
+                await trigger_gesture(
+                    event.motion.curve_id,
+                    event.motion_scale,
+                )
+                self.logger.info(
+                    "IDLE_PERFORMANCE motion_cycle=%d/%d curve=%s scale=%.2f",
+                    repeat_index + 1,
+                    event.motion_repeats,
+                    event.motion.curve_id,
+                    event.motion_scale,
+                )
+                await asyncio.sleep(duration)
+                if repeat_index + 1 < event.motion_repeats:
+                    await asyncio.sleep(0.12)
+
+        await asyncio.gather(repeat_expression(), repeat_motion())
+
+    async def _cancel_idle_cleanups(self) -> None:
+        # Repetition coroutines observe this generation before every cycle.
+        # The existing ActionDispatcher reset immediately clears the currently
+        # visible expression and curve.
+        self._idle_sequence_generation += 1
 
     async def run(self) -> None:
         await self.vts.prepare()
         if self.singing:
             await self.singing.start()
-        idle_task = asyncio.create_task(self._idle_loop())
         self.action_registry.refresh_availability(self.vts)
+        idle_task = asyncio.create_task(self._idle_loop())
+        action_protocol_enabled = (
+            self.action_registry.enabled_macro_count > 0
+            or self.action_registry.enabled_motion_count > 0
+        )
         if hasattr(self.llm, "set_semantic_actions_enabled"):
-            self.llm.set_semantic_actions_enabled(self.action_registry.enabled_macro_count > 0)
+            self.llm.set_semantic_actions_enabled(action_protocol_enabled)
         self.logger.info(
-            "LLM semantic action protocol enabled=%s macros=%d",
-            self.action_registry.enabled_macro_count > 0,
+            "LLM semantic action protocol enabled=%s macros=%d motions=%d",
+            action_protocol_enabled,
             self.action_registry.enabled_macro_count,
+            self.action_registry.enabled_motion_count,
         )
         action_dispatcher = ActionDispatcher(
             self.vts.trigger_action,
@@ -269,6 +396,8 @@ class VtuberPipeline:
                     self._busy = True
                     index += 1
                     try:
+                        await self._cancel_idle_cleanups()
+                        await action_dispatcher.reset_now()
                         if self.external_music:
                             external_music_paused = (
                                 await self.external_music.pause_for_singing()
@@ -358,6 +487,8 @@ class VtuberPipeline:
                         self._busy = True
                         index += 1
                         try:
+                            await self._cancel_idle_cleanups()
+                            await action_dispatcher.reset_now()
                             confirmation = await self.singing.submit(song_request)
                             self.logger.info(
                                 "SING queued user=%s song=%s voice=%s",
@@ -377,9 +508,10 @@ class VtuberPipeline:
 
                 # A new dialogue never inherits expressions, toggles, or
                 # curves from the previous reply.
+                await self._cancel_idle_cleanups()
                 await action_dispatcher.reset_now()
                 self._busy = True
-                self._idle_action_index = 0
+                self._idle_planner.reset_recent()
                 index += 1
                 audio_path: Path | None = None
                 audio_completed = False
@@ -403,15 +535,11 @@ class VtuberPipeline:
                         )
                     request_preview = getattr(self.llm, "request_preview", None)
                     if callable(request_preview):
-                        inspection = {
-                            "event": "llm_request",
-                            "session_id": self.session_id,
-                            "message_id": message.message_id,
-                            "owner_id": message.owner_id,
-                            "raw_danmaku": message.text,
-                            "reply_context": reply_context,
-                            "request": request_preview(message, reply_context),
-                        }
+                        inspection = build_llm_request_inspection(
+                            self.session_id,
+                            message,
+                            request_preview(message, reply_context),
+                        )
                         self.logger.info(
                             "LIVE_INSPECT %s",
                             json.dumps(inspection, ensure_ascii=False, separators=(",", ":")),
@@ -505,6 +633,7 @@ class VtuberPipeline:
                     self._busy = False
                     self._last_activity = time.monotonic()
                     self._last_idle_trigger = 0.0
+                    self._next_idle_interval = 0.0
             self.logger.info("PIPELINE complete messages=%d", index)
         finally:
             for task in (chat_task, song_task, playback_task):
@@ -552,6 +681,7 @@ class VtuberPipeline:
             if self.external_music:
                 await self.external_music.close()
             await action_dispatcher.close()
+            await self._cancel_idle_cleanups()
             idle_task.cancel()
             try:
                 await idle_task

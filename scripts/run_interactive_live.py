@@ -18,6 +18,10 @@ from ai_vtuber.action_registry import ActionRegistry
 from ai_vtuber.chat_input import BilibiliChatInput, ChatInput, ChatMessage
 from ai_vtuber.config import Settings, load_env, load_vts_model_settings
 from ai_vtuber.external_music import NeteaseCdpMusicController
+from ai_vtuber.expression_tuning import (
+    load_expression_tuning,
+    materialize_expression_tuning,
+)
 from ai_vtuber.llm_engine_core import DoubaoLLMEngine, SimulatedLLMEngine
 from ai_vtuber.logging import setup_logging
 from ai_vtuber.memory import MemoryStore
@@ -98,6 +102,17 @@ async def main() -> None:
         logger.info("LLM provider=simulated")
     if not vts_exe.exists() or not model_dir.exists():
         raise FileNotFoundError(f"VTube Studio 或 Live2D 模型目录不存在：{vts_exe} / {model_dir}")
+    model_settings = load_vts_model_settings(settings.vts_model_settings_dir, model_dir.name)
+    expression_tuning = load_expression_tuning(
+        model_settings, settings.vts_model_settings_dir,
+    )
+    tuned_files = materialize_expression_tuning(
+        expression_tuning, model_dir, backup=True,
+    )
+    if tuned_files:
+        logger.info(
+            "VTS expression tuning materialized files=%d", len(tuned_files),
+        )
     try:
         reader, writer = await asyncio.open_connection("localhost", 8001)
         writer.close()
@@ -107,11 +122,11 @@ async def main() -> None:
         logger.info("已启动 VTube Studio，请等待窗口和 API 就绪")
         await asyncio.sleep(8)
 
-    model_settings = load_vts_model_settings(settings.vts_model_settings_dir, model_dir.name)
     action_registry = ActionRegistry.load(model_settings, settings.vts_model_settings_dir, logger)
     model_idle_actions = tuple(model_settings.get("idle_actions", settings.idle_actions))
     model_idle_interval = float(model_settings.get("idle_interval_seconds", settings.idle_interval_seconds))
     model_idle_recent_window = int(model_settings.get("idle_recent_window", 3))
+    model_idle_performance = model_settings.get("idle_performance", {})
     character_prompt = str(model_settings.get("character_prompt", "")).strip()
     model_memory_db = Path(str(model_settings.get("memory_db", settings.memory_db)))
     if not model_memory_db.is_absolute():
@@ -131,6 +146,14 @@ async def main() -> None:
         required_active_expression_prefixes=required_active_expression_prefixes,
         toggle_actions=toggle_actions,
         natural_motion=natural_motion, gesture_curves=action_registry.curves,
+        expression_profiles={
+            atom.action_id: {
+                "file": atom.expression_file,
+                "fade_seconds": atom.fade_seconds,
+            }
+            for atom in action_registry.atoms.values()
+            if atom.executor == "hotkey" and atom.expression_file
+        },
         logger=logger,
     )
     memory = MemoryStore(model_memory_db)
@@ -258,6 +281,7 @@ async def main() -> None:
         idle_interval_seconds=model_idle_interval,
         idle_actions=model_idle_actions,
         idle_recent_window=model_idle_recent_window,
+        idle_performance=model_idle_performance,
         singing=singing,
         song_duck_volume=song_duck_volume,
         song_duck_fade_seconds=song_duck_fade_seconds,

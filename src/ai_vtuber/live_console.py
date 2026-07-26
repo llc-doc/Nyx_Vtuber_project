@@ -29,6 +29,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 
 from .memory import MemoryStore
+from .action_tuner import ActionTunerBackend
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL_SETTINGS_DIR = ROOT / "data" / "vts_models"
@@ -489,6 +490,7 @@ class LiveConsoleBackend(QObject):
             "  • 固定中文口语回复规则",
             "  • n/h/m/s/q 紧凑动态字段协议与隔离规则",
             "  • <ACT:emotion.intent.intensity[.style]> 动作协议",
+            "  • <MOTION:motion.intensity> 可见身体动作协议",
             "说明：方舟只返回整段前缀的 cached_tokens，不提供上述各部分的 token 拆分。",
             f"缓存根：{self._short_response_id(cache_root)}",
             f"本次请求引用：{self._short_response_id(request_root)}"
@@ -1128,7 +1130,8 @@ class LiveConsoleBackend(QObject):
                             "explicit_enabled": True,
                             "configured_content": (
                                 "角色 system：人设、固定回复规则、"
-                                "紧凑动态字段协议、语义动作协议"
+                                "紧凑动态字段协议、情绪动作协议、"
+                                "可见身体动作协议"
                             ),
                             "response_id": self._active_prefix_cache_id,
                             "expire_at": event.get("expire_at"),
@@ -1317,7 +1320,12 @@ def main() -> int:
     app.setOrganizationName("AI VTuber Project")
     engine = QQmlApplicationEngine()
     backend = LiveConsoleBackend()
+    action_tuner = ActionTunerBackend(
+        MODEL_SETTINGS_DIR,
+        preview_allowed=lambda: not backend.isLive,
+    )
     engine.rootContext().setContextProperty("liveBackend", backend)
+    engine.rootContext().setContextProperty("actionTunerBackend", action_tuner)
     qml_path = Path(__file__).resolve().parent / "ui" / "LiveConsole.qml"
     engine.load(QUrl.fromLocalFile(str(qml_path)))
     if not engine.rootObjects():

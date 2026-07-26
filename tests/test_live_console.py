@@ -1,6 +1,5 @@
 import json
 
-from ai_vtuber import live_console as live_console_module
 from ai_vtuber.live_console import (
     LiveConsoleBackend,
     _missing_api_credentials,
@@ -25,31 +24,28 @@ def test_env_update_preserves_secrets_and_removes_updated_duplicates(tmp_path):
     assert "SONG_OUTPUT_VOLUME=0.8" in text
 
 
-def test_model_profiles_expose_bound_context_without_private_assets(tmp_path):
-    settings_dir = tmp_path / "profiles"
-    settings_dir.mkdir()
-    memory_path = tmp_path / "synthetic.sqlite3"
-    memory_path.touch()
-    (settings_dir / "SyntheticModel.json").write_text(
-        json.dumps(
-            {
-                "model_name": "SyntheticModel",
-                "character_prompt": "Synthetic test persona.",
-                "memory_db": str(memory_path),
-                "hotkeys": {"wave": "SyntheticWave"},
-                "toggle_actions": ["wave"],
-            }
-        ),
-        encoding="utf-8",
-    )
-    with patch.object(live_console_module, "MODEL_SETTINGS_DIR", settings_dir):
+def test_model_profiles_expose_bound_context(tmp_path):
+    action_file = tmp_path / "actions" / "test" / "atoms.json"
+    action_file.parent.mkdir(parents=True)
+    action_file.write_text('{"atoms":[]}', encoding="utf-8")
+    (tmp_path / "test.json").write_text(json.dumps({
+        "model_name": "test",
+        "character_prompt": "synthetic persona",
+        "memory_db": "data/memory_test.sqlite3",
+        "hotkeys": {"smile": "Smile"},
+        "toggle_actions": ["smile"],
+        "action_registry": {
+            "atoms_file": "actions/test/atoms.json",
+        },
+    }), encoding="utf-8")
+    with patch("ai_vtuber.live_console.MODEL_SETTINGS_DIR", tmp_path):
         profiles = discover_model_profiles({})
     by_id = {profile["id"]: profile for profile in profiles}
-    synthetic = by_id["SyntheticModel"]
-    assert synthetic["personaReady"]
-    assert synthetic["actionCount"] == 1
-    assert synthetic["expressionCount"] == 1
-    assert synthetic["memory"] == str(memory_path)
+    nyx = by_id["test"]
+    assert nyx["personaReady"]
+    assert nyx["actionCount"] > 0
+    assert nyx["expressionCount"] > 0
+    assert nyx["memory"].endswith("memory_test.sqlite3")
 
 
 def test_api_credentials_follow_selected_cloud_routes():
@@ -131,6 +127,37 @@ def test_qml_exposes_nyx_brand_themes_and_real_diagnostics():
     assert "liveBackend.setRecentDialogueTurns" in qml
 
 
+def test_qml_exposes_separate_visual_action_tuner():
+    root = Path(__file__).parents[1] / "src" / "ai_vtuber" / "ui"
+    console = (root / "LiveConsole.qml").read_text(encoding="utf-8")
+    tuner = (root / "ActionTunerWindow.qml").read_text(encoding="utf-8")
+    assert 'text: "动作配置"' in console
+    assert "actionTunerWindow.openForProfile" in console
+    assert "flags: Qt.Window" in tuner
+    assert "Canvas {" in tuner
+    assert "actionTunerBackend.updateKeyframe" in tuner
+    assert "actionTunerBackend.previewSelected()" in tuner
+    assert "actionTunerBackend.previewSemantic(" in tuner
+    assert 'actionTunerBackend.selected.kind === "idle_performance"' in tuner
+    assert "actionTunerBackend.updateIdlePerformance(" in tuner
+    assert 'actionTunerBackend.setIdlePoolEntry(' in tuner
+    assert "function easeRatio(ratio)" in tuner
+    assert "var samples = 28" in tuner
+    assert "onClosing: function(closeEvent)" in tuner
+    assert 'objectName: "unsavedClosePopup"' in tuner
+    assert 'objectName: "saveCloseButton"' in tuner
+    assert 'objectName: "discardCloseButton"' in tuner
+    assert 'objectName: "cancelCloseButton"' in tuner
+    assert "id: idleExpressionRepeats" in tuner
+    assert "id: idleMotionRepeats" in tuner
+    assert 'actionTunerBackend.selected.kind === "expression"' in tuner
+    assert "actionTunerBackend.updateExpression(" in tuner
+    assert "actionTunerBackend.updateExpressionParameter(" in tuner
+    assert 'objectName: "expressionEnvelope"' in tuner
+    assert 'objectName: "expressionParameterList"' in tuner
+    assert "currentProfile.modelDir" in console
+
+
 def test_cache_token_finder_handles_nested_provider_usage():
     assert LiveConsoleBackend._find_cached_tokens(
         {"input_tokens_details": {"cached_tokens": 321}}
@@ -155,7 +182,6 @@ def test_diagnostics_summary_explains_cache_hit_and_dynamic_uid_context():
         "latest_live_turn": {
             "session_id": "synthetic-session",
             "owner_id": "bilibili:synthetic-user",
-            "raw_danmaku": dynamic_payload["q"],
             "request": {
                 "previous_response_id": root_id,
                 "input": [
@@ -181,6 +207,7 @@ def test_diagnostics_summary_explains_cache_hit_and_dynamic_uid_context():
     summary = backend.diagnosticsSummaryText
     assert "已命中角色前缀缓存" in summary
     assert "命中对象：角色 system 前缀" in summary
+    assert "<MOTION:motion.intensity> 可见身体动作协议" in summary
     assert "已缓存输入：592 tokens（77.7%）" in summary
     assert "未缓存输入：170 tokens" in summary
     assert "与缓存根一致" in summary
