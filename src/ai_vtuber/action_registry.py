@@ -1,8 +1,9 @@
-"""Model-scoped semantic action registry and deterministic macro resolver.
+"""Model-scoped semantic action/motion registry and deterministic resolver.
 
-The registry intentionally does not inspect Chinese chat text.  The LLM emits a
-small, validated performance intent next to the phrase it is speaking; this
-module maps that intent to pre-authored, model-specific action steps.
+The registry intentionally does not inspect Chinese chat text.  The LLM emits
+small, validated emotion/intent and visible-motion coordinates next to the
+phrase it is speaking; this module maps them to pre-authored, model-specific
+action steps.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from typing import Any, Iterable
 
 EMOTION_IDS = frozenset({
     "neutral", "warm", "happy", "excited", "shy", "playful", "surprised",
-    "confused", "embarrassed", "annoyed", "angry", "sad", "tired",
+    "confused", "curious", "embarrassed", "annoyed", "angry", "sad", "tired",
 })
 INTENT_IDS = frozenset({
     "greet", "farewell", "thank", "accept", "deny", "agree", "disagree",
@@ -25,6 +26,18 @@ INTENT_IDS = frozenset({
 })
 INTENSITY_IDS = frozenset({"low", "medium", "high"})
 STYLE_IDS = frozenset({"gentle", "tsundere", "dramatic", "deadpan", "cute", "serious"})
+STYLE_DEFAULT_EMOTIONS = {
+    "gentle": "warm",
+    "tsundere": "shy",
+    "dramatic": "excited",
+    "deadpan": "neutral",
+    "cute": "happy",
+    "serious": "neutral",
+}
+MOTION_IDS = frozenset({
+    "nod", "shake_head", "tilt_left", "tilt_right", "look_away", "look_down",
+    "lean_forward", "recoil", "bounce", "sigh_drop",
+})
 
 
 @dataclass(frozen=True)
@@ -48,11 +61,36 @@ class PerformanceIntent:
             return None
         emotion, intent, intensity = parts[:3]
         style = parts[3] if len(parts) == 4 else None
+        if len(parts) == 3 and emotion in STYLE_DEFAULT_EMOTIONS:
+            style = emotion
+            emotion = STYLE_DEFAULT_EMOTIONS[style]
         if emotion not in EMOTION_IDS or intent not in INTENT_IDS or intensity not in INTENSITY_IDS:
             return None
         if style is not None and style not in STYLE_IDS:
             return None
         return cls(emotion, intent, intensity, style)
+
+
+@dataclass(frozen=True)
+class PhysicalMotion:
+    """A bounded visible motion request emitted inline by the LLM."""
+
+    motion: str
+    intensity: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.motion}.{self.intensity}"
+
+    @classmethod
+    def parse(cls, value: str) -> "PhysicalMotion | None":
+        parts = tuple(part.strip().casefold() for part in str(value or "").split("."))
+        if len(parts) != 2 or any(not part for part in parts):
+            return None
+        motion, intensity = parts
+        if motion not in MOTION_IDS or intensity not in INTENSITY_IDS:
+            return None
+        return cls(motion, intensity)
 
 
 @dataclass(frozen=True)
@@ -65,6 +103,9 @@ class ActionAtom:
     display_name: str = ""
     action_id: str = ""
     curve_id: str = ""
+    expression_file: str = ""
+    fade_seconds: float = 0.25
+    repeat_count: int = 1
     duration_seconds: float = 0.0
     default_hold_seconds: float = 0.0
     priority: int = 0
@@ -165,6 +206,9 @@ class ActionRegistry:
         macros_raw = read_json(config.get("macros_file"), "macros")
         curves_raw = read_json(config.get("curves_file"), "curves")
         composition_raw = read_json(config.get("composition_file"), "composition")
+        expression_tuning_raw = read_json(
+            config.get("expression_tuning_file"), "expression tuning",
+        )
         acceptance_raw = read_json(config.get("acceptance_file"), "visual acceptance")
         accepted_atoms = {
             str(value) for value in acceptance_raw.get("accepted_atom_ids", ())
@@ -173,6 +217,41 @@ class ActionRegistry:
             str(value) for value in acceptance_raw.get("accepted_macro_ids", ())
         }
         atoms = cls._parse_atoms(atoms_raw.get("atoms", ()), log)
+        tuning_profiles = expression_tuning_raw.get("expressions", {})
+        if isinstance(tuning_profiles, dict):
+            atoms = {
+                atom_id: replace(
+                    atom,
+                    expression_file=str(
+                        tuning_profiles.get(atom_id, {}).get("file", "")
+                    ),
+                    fade_seconds=max(
+                        0.0,
+                        min(
+                            2.0,
+                            float(
+                                tuning_profiles.get(atom_id, {}).get(
+                                    "fade_seconds", 0.25,
+                                )
+                            ),
+                        ),
+                    ),
+                    repeat_count=max(
+                        1,
+                        min(
+                            6,
+                            int(
+                                tuning_profiles.get(atom_id, {}).get(
+                                    "repeat_count", 1,
+                                )
+                            ),
+                        ),
+                    ),
+                )
+                if isinstance(tuning_profiles.get(atom_id), dict)
+                else atom
+                for atom_id, atom in atoms.items()
+            }
         macros = cls._parse_macros(macros_raw.get("macros", ()), log)
         # Visual acceptance is the authoritative production gate.  Keep the
         # raw asset values conservative for tuning, then promote only IDs that
@@ -198,7 +277,7 @@ class ActionRegistry:
 
     @staticmethod
     def _parse_composition(raw: dict[str, Any], log: logging.Logger) -> dict[str, dict[str, CompositionLayer]]:
-        """Parse reusable emotion/intent/style/intensity layers.
+        """Parse reusable emotion/intent/style/intensity/motion layers.
 
         Layers reference atom IDs only; they never create a new VTS action.
         This keeps composition bounded by the verified atom registry.
@@ -206,7 +285,7 @@ class ActionRegistry:
         result: dict[str, dict[str, CompositionLayer]] = {}
         if not isinstance(raw, dict):
             return result
-        for layer_name in ("emotion", "intent", "style", "intensity"):
+        for layer_name in ("emotion", "intent", "style", "intensity", "motion"):
             layer_items = raw.get(f"{layer_name}_layers", {})
             if not isinstance(layer_items, dict):
                 log.warning("ACTION_REGISTRY %s_layers must be an object", layer_name)
@@ -265,6 +344,9 @@ class ActionRegistry:
                     mode=str(raw.get("mode", "oneshot")).strip().casefold(),
                     action_id=action_id,
                     curve_id=curve_id,
+                    expression_file=str(raw.get("expression_file", "")).strip(),
+                    fade_seconds=max(0.0, min(2.0, float(raw.get("fade_seconds", 0.25)))),
+                    repeat_count=max(1, min(6, int(raw.get("repeat_count", 1)))),
                     duration_seconds=max(0.0, float(raw.get("duration_seconds", 0.0))),
                     default_hold_seconds=max(0.0, float(raw.get("default_hold_seconds", 0.0))),
                     priority=int(raw.get("priority", 0)),
@@ -348,6 +430,19 @@ class ActionRegistry:
                 normalized["channel"] = str(raw.get("channel", "head_motion"))
                 normalized["duration_seconds"] = max(0.01, float(raw.get("duration_seconds", 0.01)))
                 normalized["priority"] = int(raw.get("priority", 30))
+                normalized["scale"] = max(0.0, min(2.0, float(raw.get("scale", 1.0))))
+                input_min = max(-1.0, min(1.0, float(raw.get("input_min", -1.0))))
+                input_max = max(-1.0, min(1.0, float(raw.get("input_max", 1.0))))
+                if input_min >= input_max:
+                    raise ValueError("input_min must be smaller than input_max")
+                normalized["input_min"] = input_min
+                normalized["input_max"] = input_max
+                easing = str(raw.get("easing", "linear")).casefold()
+                normalized["easing"] = (
+                    easing
+                    if easing in {"linear", "smoothstep", "ease_in", "ease_out"}
+                    else "linear"
+                )
                 normalized["keyframes"] = [
                     [max(0.0, float(frame[0])), {str(k): float(v) for k, v in dict(frame[1]).items()}]
                     for frame in keyframes
@@ -434,6 +529,26 @@ class ActionRegistry:
             return ResolvedMacro(composed, "composed")
         return None
 
+    def resolve_motion(self, motion: PhysicalMotion) -> ResolvedMacro | None:
+        """Resolve an explicit visible motion without inferring it from dialogue."""
+        layer = self.composition_layers.get("motion", {}).get(motion.key)
+        if layer is None:
+            return None
+        steps = tuple(
+            sorted(layer.steps, key=lambda step: step.at_seconds)
+        )
+        if not steps or any(step.atom_id not in self._enabled_atoms for step in steps):
+            return None
+        macro = ActionMacro(
+            id=f"motion.{motion.key}",
+            semantic=PerformanceIntent("neutral", "react", motion.intensity),
+            steps=steps,
+            priority=layer.priority,
+            cooldown_seconds=layer.cooldown_seconds,
+            verified=True,
+        )
+        return ResolvedMacro(macro, "motion_layer")
+
     def _compose(self, intent: PerformanceIntent) -> ActionMacro | None:
         """Build a transient macro from registered, enabled atoms.
 
@@ -476,6 +591,15 @@ class ActionRegistry:
     @property
     def enabled_macro_count(self) -> int:
         return len(self._enabled_macros)
+
+    @property
+    def enabled_motion_count(self) -> int:
+        return sum(
+            1
+            for layer in self.composition_layers.get("motion", {}).values()
+            if layer.steps
+            and all(step.atom_id in self._enabled_atoms for step in layer.steps)
+        )
 
     def iter_enabled_atoms(self) -> Iterable[ActionAtom]:
         return (self.atoms[atom_id] for atom_id in sorted(self._enabled_atoms))

@@ -36,13 +36,16 @@ class VTSController(ABC):
     def supports_gesture(self, curve_id: str) -> bool:
         return False
 
-    async def trigger_gesture(self, curve_id: str) -> None:
+    async def trigger_gesture(self, curve_id: str, scale: float = 1.0) -> None:
         raise RuntimeError(f"VTS gesture is unavailable: {curve_id}")
 
 
 class SimulatedVTSController(VTSController):
     async def trigger_action(self, action: str) -> None:
         # A future adapter can map this name to pyvts hotkeys.
+        return None
+
+    async def trigger_gesture(self, curve_id: str, scale: float = 1.0) -> None:
         return None
 
 
@@ -55,6 +58,7 @@ class PyVTSController(VTSController):
                   toggle_actions: tuple[str, ...] = (),
                   natural_motion: dict | None = None,
                   gesture_curves: dict[str, dict] | None = None,
+                  expression_profiles: dict[str, dict] | None = None,
                   plugin_name: str = "AI VTuber Prototype", developer: str = "Local Developer",
                  port: int = 8001, logger: logging.Logger | None = None):
         self.model_hint = str(model_hint).lower()
@@ -73,6 +77,11 @@ class PyVTSController(VTSController):
             str(curve_id): dict(curve)
             for curve_id, curve in (gesture_curves or {}).items()
             if isinstance(curve, dict)
+        }
+        self.expression_profiles = {
+            str(action_id): dict(profile)
+            for action_id, profile in (expression_profiles or {}).items()
+            if isinstance(profile, dict) and str(profile.get("file", "")).endswith(".exp3.json")
         }
         self._active_gestures: dict[str, dict] = {}
         self.mouth_tracking_parameter = "AIMouthOpen"
@@ -332,15 +341,22 @@ class PyVTSController(VTSController):
         )
 
     def supports_action(self, action: str) -> bool:
-        return action in self._hotkey_ids and action not in PROTECTED_ACTIONS
+        return (
+            action in self._hotkey_ids or action in self.expression_profiles
+        ) and action not in PROTECTED_ACTIONS
 
     def available_actions(self) -> set[str]:
-        return set(self._hotkey_ids) - PROTECTED_ACTIONS
+        return (
+            set(self._hotkey_ids) | set(self.expression_profiles)
+        ) - PROTECTED_ACTIONS
+
+    def is_action_active(self, action: str) -> bool:
+        return action in self._active_toggle_actions
 
     def supports_gesture(self, curve_id: str) -> bool:
         return curve_id in self.gesture_curves and self.natural_motion_enabled
 
-    async def trigger_gesture(self, curve_id: str) -> None:
+    async def trigger_gesture(self, curve_id: str, scale: float = 1.0) -> None:
         """Start a pre-authored parameter curve on its exclusive motion channel."""
         curve = self.gesture_curves.get(curve_id)
         if not curve:
@@ -354,8 +370,16 @@ class PyVTSController(VTSController):
                 curve_id, current["curve"].get("id"), channel,
             )
             return
-        self._active_gestures[channel] = {"curve": curve, "started": time.monotonic()}
-        self.logger.info("VTS gesture started curve=%s channel=%s", curve_id, channel)
+        trigger_scale = max(0.1, min(2.0, float(scale)))
+        self._active_gestures[channel] = {
+            "curve": curve,
+            "started": time.monotonic(),
+            "scale": trigger_scale,
+        }
+        self.logger.info(
+            "VTS gesture started curve=%s channel=%s scale=%.2f",
+            curve_id, channel, trigger_scale,
+        )
 
     async def trigger_action(self, action: str) -> None:
         if action in PROTECTED_ACTIONS:
@@ -363,6 +387,19 @@ class PyVTSController(VTSController):
             return
         if not self._vts:
             await self.prepare()
+        expression_profile = self.expression_profiles.get(action)
+        if expression_profile is not None:
+            activate = action not in self._active_toggle_actions
+            await self._set_expression_active(
+                str(expression_profile["file"]),
+                activate,
+                float(expression_profile.get("fade_seconds", 0.25)),
+            )
+            if activate:
+                self._active_toggle_actions.add(action)
+            else:
+                self._active_toggle_actions.discard(action)
+            return
         hotkey_id = self._hotkey_ids.get(action) or self.hotkeys.get(action)
         if not hotkey_id:
             self.logger.warning("VTS action=%s has no matching hotkey; create/configure one in VTS", action)
@@ -373,6 +410,29 @@ class PyVTSController(VTSController):
                 self._active_toggle_actions.remove(action)
             else:
                 self._active_toggle_actions.add(action)
+
+    async def _set_expression_active(
+        self, filename: str, active: bool, fade_seconds: float,
+    ) -> None:
+        async with self._parameter_request_lock:
+            response = await self._vts.request({
+                "apiName": "VTubeStudioPublicAPI",
+                "apiVersion": "1.0",
+                "requestID": "ai-vtuber-expression-control",
+                "messageType": "ExpressionActivationRequest",
+                "data": {
+                    "expressionFile": filename,
+                    "fadeTime": max(0.0, min(2.0, float(fade_seconds))),
+                    "active": bool(active),
+                },
+            })
+        self.logger.info(
+            "VTS expression action=%s active=%s fade=%.2f response=%s",
+            filename,
+            active,
+            fade_seconds,
+            response.get("data", {}),
+        )
 
     async def _trigger_hotkey_id(self, action: str, hotkey_id: str) -> None:
         async with self._parameter_request_lock:
@@ -444,8 +504,9 @@ class PyVTSController(VTSController):
                 for offset in range(0, len(chunk.pcm16), bytes_per_frame):
                     pcm_frame = chunk.pcm16[offset:offset + bytes_per_frame]
                     if offset == 0 and action_dispatcher is not None:
-                        for marker in getattr(chunk, "markers", ()):
-                            action_dispatcher.submit(marker)
+                        markers = tuple(getattr(chunk, "markers", ()))
+                        if markers:
+                            action_dispatcher.submit_many(markers)
                     data = np.frombuffer(pcm_frame, dtype=np.int16).astype(np.float32) / 32768.0
                     rms = float(np.sqrt(np.mean(data * data))) if len(data) else 0.0
                     target = min(1.0, max(0.0, (rms - self.mouth_envelope_threshold) * self.mouth_envelope_gain))
@@ -538,11 +599,25 @@ class PyVTSController(VTSController):
                     break
             left_time, right_time = float(left[0]), float(right[0])
             ratio = 0.0 if right_time <= left_time else (elapsed - left_time) / (right_time - left_time)
+            easing = str(curve.get("easing", "linear"))
+            if easing == "smoothstep":
+                ratio = ratio * ratio * (3.0 - 2.0 * ratio)
+            elif easing == "ease_in":
+                ratio = ratio * ratio
+            elif easing == "ease_out":
+                ratio = 1.0 - (1.0 - ratio) * (1.0 - ratio)
+            authored_scale = max(0.0, min(2.0, float(curve.get("scale", 1.0))))
+            trigger_scale = max(0.1, min(2.0, float(active.get("scale", 1.0))))
+            scale = authored_scale * trigger_scale
+            input_min = max(-1.0, min(1.0, float(curve.get("input_min", -1.0))))
+            input_max = max(-1.0, min(1.0, float(curve.get("input_max", 1.0))))
             left_values, right_values = dict(left[1]), dict(right[1])
             for parameter in set(left_values) | set(right_values):
                 start = float(left_values.get(parameter, 0.0))
                 end = float(right_values.get(parameter, 0.0))
-                offsets[parameter] = offsets.get(parameter, 0.0) + start + (end - start) * ratio
+                value = (start + (end - start) * ratio) * scale
+                value = max(input_min, min(input_max, value))
+                offsets[parameter] = offsets.get(parameter, 0.0) + value
         return offsets
 
     @staticmethod

@@ -5,8 +5,22 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from ai_vtuber.action_markers import ActionMarker, ActionMarkerParser, SpeechSegment
-from ai_vtuber.pipeline import VtuberPipeline
+from ai_vtuber.action_markers import (
+    ActionDispatcher,
+    ActionMarker,
+    ActionMarkerParser,
+    SpeechSegment,
+)
+from ai_vtuber.action_registry import (
+    ActionAtom,
+    ActionMacro,
+    ActionRegistry,
+    CompositionLayer,
+    MacroStep,
+    PerformanceIntent,
+)
+from ai_vtuber.chat_input import ChatMessage
+from ai_vtuber.pipeline import VtuberPipeline, build_llm_request_inspection
 from ai_vtuber.tts_engine import TTSStreamChunk
 from ai_vtuber.tts_engine import AliyunDashScopeTTSEngine
 
@@ -30,6 +44,163 @@ class StreamProtocolTests(unittest.TestCase):
         text.append(parser.flush())
         self.assertEqual("".join(text), "真的谢谢你，有点害羞。")
         self.assertEqual([item.action for item in markers], ["happy.thank.medium", "shy.accept.low"])
+
+    def test_motion_marker_stays_with_matching_audio_segment(self):
+        pipeline = VtuberPipeline(
+            None, None, None, self.FakeVTS(), None, Path("output"),
+            logger=logging.getLogger("test_stream"),
+        )
+
+        async def llm_stream():
+            yield "<ACT:happy.accept.medium><MOTION:nod."
+            yield "high>嗯嗯！我正在用力点头。"
+
+        async def collect_segments():
+            return [
+                segment async for segment in pipeline._segment_llm_stream(
+                    llm_stream(), [],
+                )
+            ]
+
+        segments = asyncio.run(collect_segments())
+        self.assertEqual([segment.text for segment in segments], ["嗯嗯！", "我正在用力点头。"])
+        self.assertEqual(
+            [marker.action for marker in segments[0].markers],
+            ["happy.accept.medium", "nod.high"],
+        )
+        self.assertEqual(segments[1].markers, ())
+
+    def test_act_and_motion_bundle_keeps_expression_and_literal_curve(self):
+        async def exercise():
+            smile = ActionAtom(
+                id="smile",
+                type="expression_hotkey",
+                executor="hotkey",
+                channel="face",
+                mode="toggle",
+                action_id="smile",
+            )
+            generic_motion = ActionAtom(
+                id="generic_nod",
+                type="parameter_curve",
+                executor="curve",
+                channel="head_motion",
+                mode="oneshot",
+                curve_id="nod_small",
+            )
+            literal_motion = ActionAtom(
+                id="literal_nod",
+                type="parameter_curve",
+                executor="curve",
+                channel="head_motion",
+                mode="oneshot",
+                curve_id="nod",
+            )
+            intent = PerformanceIntent("happy", "react", "medium")
+            act_macro = ActionMacro(
+                id=intent.key,
+                semantic=intent,
+                steps=(
+                    MacroStep(smile.id),
+                    MacroStep(generic_motion.id),
+                ),
+            )
+            registry = ActionRegistry(
+                atoms={
+                    smile.id: smile,
+                    generic_motion.id: generic_motion,
+                    literal_motion.id: literal_motion,
+                },
+                macros={act_macro.id: act_macro},
+                composition_layers={
+                    "motion": {
+                        "nod.high": CompositionLayer(
+                            steps=(MacroStep(literal_motion.id),)
+                        )
+                    }
+                },
+            )
+            registry._rebuild_enabled_sets()
+            hotkeys: list[str] = []
+            curves: list[str] = []
+
+            async def trigger_hotkey(action: str):
+                hotkeys.append(action)
+
+            async def trigger_curve(curve: str):
+                curves.append(curve)
+
+            dispatcher = ActionDispatcher(
+                trigger_hotkey,
+                registry=registry,
+                trigger_gesture=trigger_curve,
+            )
+            await dispatcher.start()
+            _, markers = ActionMarkerParser().feed(
+                "<ACT:happy.react.medium><MOTION:nod.high>"
+                "开心地点头。"
+            )
+            dispatcher.submit_many(tuple(markers))
+            await asyncio.sleep(0.04)
+            self.assertEqual(hotkeys, ["smile"])
+            self.assertEqual(curves, ["nod"])
+            await dispatcher.close()
+
+        asyncio.run(exercise())
+
+    def test_llm_request_inspection_contains_context_only_once(self):
+        message = ChatMessage(
+            "测试观众",
+            "请用力点头",
+            "bilibili",
+            "synthetic-room",
+            "synthetic-user",
+            "synthetic-message",
+            "synthetic-session",
+        )
+        content = (
+            '{"n":"测试观众","h":[["上一句","上次回复"]],'
+            '"m":[["preference","喜欢安静直播"]],"q":"请用力点头"}'
+        )
+        event = build_llm_request_inspection(
+            "synthetic-session",
+            message,
+            {
+                "model": "synthetic-model",
+                "input": [{"role": "user", "content": content}],
+            },
+        )
+        serialized = __import__("json").dumps(event, ensure_ascii=False)
+
+        self.assertNotIn("reply_context", event)
+        self.assertNotIn("raw_danmaku", event)
+        self.assertEqual(serialized.count("上一句"), 1)
+        self.assertEqual(serialized.count("喜欢安静直播"), 1)
+        self.assertEqual(serialized.count("请用力点头"), 1)
+
+    def test_expression_atom_repeat_count_runs_complete_toggle_cycles(self):
+        async def exercise():
+            events: list[str] = []
+
+            async def trigger(action: str):
+                events.append(action)
+
+            atom = ActionAtom(
+                "smile",
+                "expression_hotkey",
+                "hotkey",
+                "face",
+                "toggle",
+                action_id="smile",
+                repeat_count=2,
+                default_hold_seconds=0.2,
+            )
+            dispatcher = ActionDispatcher(trigger)
+            await dispatcher._execute_atom(atom, None)
+            self.assertEqual(events, ["smile", "smile", "smile", "smile"])
+            self.assertEqual(dispatcher._active_by_channel, {})
+
+        asyncio.run(exercise())
 
     def test_dashscope_appends_segments_in_one_task(self):
         class FakeSynthesizer:
