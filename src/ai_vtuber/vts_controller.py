@@ -6,7 +6,6 @@ import logging
 import asyncio
 import re
 import time
-import wave
 
 from .action_markers import PROTECTED_ACTIONS
 
@@ -39,6 +38,10 @@ class VTSController(ABC):
     async def trigger_gesture(self, curve_id: str, scale: float = 1.0) -> None:
         raise RuntimeError(f"VTS gesture is unavailable: {curve_id}")
 
+    async def close(self) -> None:
+        """Release controller resources when the runtime stops."""
+        return None
+
 
 class SimulatedVTSController(VTSController):
     async def trigger_action(self, action: str) -> None:
@@ -59,7 +62,7 @@ class PyVTSController(VTSController):
                   natural_motion: dict | None = None,
                   gesture_curves: dict[str, dict] | None = None,
                   expression_profiles: dict[str, dict] | None = None,
-                  plugin_name: str = "AI VTuber Prototype", developer: str = "Local Developer",
+                  plugin_name: str = "Nyx Live", developer: str = "Nyx Live contributors",
                  port: int = 8001, logger: logging.Logger | None = None):
         self.model_hint = str(model_hint).lower()
         self.token_path = str(token_path)
@@ -148,7 +151,7 @@ class PyVTSController(VTSController):
         try:
             import pyvts
         except ImportError as exc:
-            raise RuntimeError("pyvts 未安装，请运行 python -m pip install -r requirements-live.txt") from exc
+            raise RuntimeError("pyvts 未安装，请运行 python -m pip install -e \".[vts]\"") from exc
         info = {
             "plugin_name": self.plugin_name,
             "developer": self.developer,

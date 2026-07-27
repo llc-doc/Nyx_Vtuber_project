@@ -15,8 +15,11 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+build/
+dist/
 *.log
 .coverage
+.coverage.*
 coverage.xml
 htmlcov/
 output/
@@ -50,6 +53,7 @@ data/*.txt
 data/platforms/*.local.json
 data/singing/config.json
 data/singing/voices/
+data/**/welcome_cache/
 
 # VTube Studio models, character prompts, hotkeys, expressions, and action assets
 data/vts_models/*.json
@@ -61,9 +65,12 @@ data/vts_models/actions/
 *.motion3.json
 *.physics3.json
 *.cdi3.json
+*.ai-vtuner.bak
+*.bak
 
 # Character bibles contain private role-writing work
 docs/character_*.md
+docs/internal/
 
 # Model/voice-specific design and acceptance material
 docs/danmaku_semantic_action_v2_requirements.md
@@ -74,3 +81,8 @@ scripts/install_vts_semantic_action_assets.py
 scripts/preview_vts_semantic_action.py
 tests/test_semantic_action_system.py
 tests/test_singing.py
+
+# OS and local tooling
+.DS_Store
+Thumbs.db
+desktop.ini

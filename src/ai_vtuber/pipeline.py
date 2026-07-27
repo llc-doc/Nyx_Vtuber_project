@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from collections import deque
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 import logging
 import asyncio
@@ -15,8 +15,13 @@ from .action_markers import (
     ActionDispatcher, ActionMarker, ActionMarkerParser, SpeechSegment,
     parse_explicit_action_command,
 )
-from .action_registry import ActionRegistry
-from .chat_input import ChatInput, ChatMessage
+from .action_registry import ActionRegistry, PerformanceIntent
+from .chat_input import (
+    ChatInput,
+    ChatMessage,
+    ViewerEnterEvent,
+    ViewerIdentity,
+)
 from .external_music import ExternalMusicController
 from .idle_performance import (
     IdlePerformanceEvent,
@@ -29,7 +34,17 @@ from .output_storage import OutputStorage
 from .singing_controller import SingingController, SongJobState, singing_intro_message
 from .singing_input import is_external_song_command
 from .tts_engine import TTSEngine
+from .viewer_welcome import RenderedWelcome, ViewerWelcomeSettings
+from .welcome_audio_cache import WelcomeAudioCache
 from .vts_controller import VTSController
+
+
+@dataclass(frozen=True)
+class DirectorCommand:
+    """One ephemeral command submitted by the localhost operator console."""
+
+    mode: str
+    text: str
 
 
 def build_llm_request_inspection(
@@ -67,7 +82,10 @@ class VtuberPipeline:
                  song_duck_volume: float = 0.05,
                  song_duck_fade_seconds: float = 1.0,
                  external_music: ExternalMusicController | None = None,
-                 action_registry: ActionRegistry | None = None):
+                 action_registry: ActionRegistry | None = None,
+                 welcome_settings: ViewerWelcomeSettings | None = None,
+                 welcome_audio_cache: WelcomeAudioCache | None = None,
+                 director_commands: asyncio.Queue[DirectorCommand] | None = None):
         self.chat_input, self.llm, self.tts = chat_input, llm, tts
         self.vts, self.audio, self.output_dir = vts, audio, output_dir
         self.outputs = OutputStorage(output_dir)
@@ -103,6 +121,16 @@ class VtuberPipeline:
         self._singing_active = False
         self.external_music = external_music
         self.action_registry = action_registry or ActionRegistry.empty(self.logger)
+        self.welcome_settings = (
+            welcome_settings
+            or getattr(chat_input, "welcome_settings", None)
+            or ViewerWelcomeSettings()
+        )
+        self.welcome_audio_cache = welcome_audio_cache
+        self.director_commands = director_commands
+        self._director_dialogue: deque[dict[str, str]] = deque(
+            maxlen=self.recent_dialogue_turns,
+        )
 
     def _with_persistence_identity(self, message: ChatMessage) -> ChatMessage:
         return replace(
@@ -112,6 +140,23 @@ class VtuberPipeline:
             message_id=message.message_id or uuid4().hex,
             session_id=message.session_id or self.session_id,
         )
+
+    def _director_reply_context(self, mode: str) -> dict:
+        """Build private, in-memory context without touching viewer persistence."""
+        context: dict[str, object] = {
+            "viewer_memories": [],
+            "live_state": {},
+            "turn_kind": (
+                "audience_message"
+                if mode == "dialogue"
+                else "performance_instruction"
+            ),
+        }
+        if mode == "dialogue" and self._director_dialogue:
+            context["recent_dialogue"] = list(self._director_dialogue)
+        else:
+            context["recent_dialogue"] = []
+        return context
 
     async def _duck_before_first_audio(self, chunks, enabled: bool):
         """Prepare TTS first, then fade the song immediately before speech."""
@@ -128,14 +173,27 @@ class VtuberPipeline:
         async for chunk in iterator:
             yield chunk
 
-    async def _speak_system_message(self, text: str, audio_path: Path,
-                                    action_dispatcher: ActionDispatcher,
-                                    duck_song: bool = False) -> None:
+    async def _speak_system_message(
+        self,
+        text: str,
+        audio_path: Path,
+        action_dispatcher: ActionDispatcher,
+        duck_song: bool = False,
+        markers: tuple[ActionMarker, ...] = (),
+        style: str = "自然、亲切地向直播间观众播报。",
+    ) -> None:
         """Speak a queue/status message through the normal VTuber voice."""
-        self.tts.set_style("自然、亲切地向直播间观众播报。")
+        self.tts.set_style(style)
         try:
+            if markers and callable(getattr(self.tts, "stream_segments", None)):
+                async def system_segments():
+                    yield SpeechSegment(text, markers)
+
+                chunks = self.tts.stream_segments(system_segments(), audio_path)
+            else:
+                chunks = self.tts.stream(text, audio_path)
             await self.vts.play_audio_stream(
-                self._duck_before_first_audio(self.tts.stream(text, audio_path), duck_song),
+                self._duck_before_first_audio(chunks, duck_song),
                 self.audio, action_dispatcher,
             )
             self.outputs.finalize_reply(audio_path)
@@ -143,6 +201,109 @@ class VtuberPipeline:
         except Exception:
             self.outputs.discard_reply(audio_path)
             raise
+
+    @staticmethod
+    def _safe_viewer_name(value: str) -> str:
+        """Keep greetings short and avoid reading markup/URLs as a nickname."""
+        name = re.sub(r"[\r\n\t<>{}\[\]]+", "", str(value or "")).strip()
+        if (
+            not name
+            or len(name) > 16
+            or re.search(r"(?:https?://|www\.|@everyone|@全体)", name, re.IGNORECASE)
+        ):
+            return "这位朋友"
+        return name
+
+    def _welcome_render(self, event: ViewerEnterEvent) -> RenderedWelcome:
+        viewers = event.viewers
+        if len(viewers) == 1:
+            viewer = viewers[0]
+            name = self._safe_viewer_name(viewer.user)
+            returning = bool(
+                self.memory
+                and self.memory.has_viewer_history(
+                    self.profile_id,
+                    event.platform,
+                    viewer.user_id,
+                )
+            )
+            return self.welcome_settings.build_render(
+                name=name,
+                returning=returning,
+                count=1,
+            )
+        visible = [self._safe_viewer_name(item.user) for item in viewers[:3]]
+        names = "、".join(visible)
+        remaining = len(viewers) - len(visible)
+        if remaining > 0:
+            names = f"{names}和另外{remaining}位朋友"
+        return self.welcome_settings.build_render(
+            name=names,
+            returning=False,
+            count=len(viewers),
+        )
+
+    def _welcome_text(self, event: ViewerEnterEvent) -> str:
+        return self._welcome_render(event).text
+
+    async def _welcome_viewers(
+        self,
+        event: ViewerEnterEvent,
+        action_dispatcher: ActionDispatcher,
+    ) -> None:
+        """Speak a local, non-LLM greeting without persisting a fake dialogue."""
+        await self._cancel_idle_cleanups()
+        await action_dispatcher.reset_now()
+        self._busy = True
+        try:
+            rendered = self._welcome_render(event)
+            text = rendered.text
+            marker = ActionMarker(
+                "act",
+                "warm.greet.medium",
+                intent=PerformanceIntent("warm", "greet", "medium"),
+            )
+            audio_path = self.outputs.new_reply_path("viewer_welcome")
+            if self.welcome_audio_cache is not None:
+                try:
+                    await self.vts.play_audio_stream(
+                        self.welcome_audio_cache.stream(
+                            rendered,
+                            audio_path,
+                            markers=(marker,),
+                        ),
+                        self.audio,
+                        action_dispatcher,
+                    )
+                    self.outputs.finalize_reply(audio_path)
+                except Exception:
+                    self.outputs.discard_reply(audio_path)
+                    self.logger.exception(
+                        "WELCOME_CACHE playback failed; falling back to full TTS",
+                    )
+                    await self._speak_system_message(
+                        text,
+                        self.outputs.new_reply_path("viewer_welcome_fallback"),
+                        action_dispatcher,
+                        markers=(marker,),
+                    )
+            else:
+                await self._speak_system_message(
+                    text,
+                    audio_path,
+                    action_dispatcher,
+                    markers=(marker,),
+                )
+            self.logger.info(
+                "WELCOME spoken viewers=%d text=%s llm=false memory_write=false",
+                len(event.viewers),
+                text,
+            )
+        finally:
+            self._busy = False
+            self._last_activity = time.monotonic()
+            self._last_idle_trigger = 0.0
+            self._next_idle_interval = 0.0
 
     async def _segment_llm_stream(
         self, deltas, streamed_parts: list[str],
@@ -351,6 +512,11 @@ class VtuberPipeline:
         await action_dispatcher.start()
         index = 0
         chat_task: asyncio.Task | None = asyncio.create_task(self.chat_input.next_message())
+        director_task: asyncio.Task | None = (
+            asyncio.create_task(self.director_commands.get())
+            if self.director_commands is not None
+            else None
+        )
         song_task: asyncio.Task | None = (
             asyncio.create_task(self.singing.next_ready()) if self.singing else None
         )
@@ -358,6 +524,7 @@ class VtuberPipeline:
         playing_job = None
         external_music_paused = False
         ready_jobs = deque()
+        deferred_welcome_viewers: dict[str, ViewerIdentity] = {}
         try:
             prefix_prepare = getattr(self.llm, "prepare_prefix_cache", None)
             if callable(prefix_prepare):
@@ -418,7 +585,11 @@ class VtuberPipeline:
                     if playback_task is not None:
                         continue
 
-                wait_for = {chat_task}
+                wait_for = {
+                    task
+                    for task in (chat_task, director_task)
+                    if task is not None
+                }
                 if song_task is not None:
                     wait_for.add(song_task)
                 if playback_task is not None:
@@ -445,6 +616,18 @@ class VtuberPipeline:
                         playing_job = None
                         self._singing_active = False
                         self._last_activity = time.monotonic()
+                    if deferred_welcome_viewers:
+                        welcome_event = ViewerEnterEvent(
+                            viewers=tuple(deferred_welcome_viewers.values()),
+                            room_id=self.room_id,
+                            event_id=uuid4().hex,
+                            session_id=self.session_id,
+                        )
+                        deferred_welcome_viewers.clear()
+                        await self._welcome_viewers(
+                            welcome_event,
+                            action_dispatcher,
+                        )
                     continue
 
                 if song_task is not None and song_task in done:
@@ -453,14 +636,84 @@ class VtuberPipeline:
                     ready_jobs.append(job)
                     continue
 
-                message = chat_task.result()
-                if message is None:
-                    chat_task = None
-                    break
-                chat_task = asyncio.create_task(self.chat_input.next_message())
+                director_mode = ""
+                if director_task is not None and director_task in done:
+                    director_command = director_task.result()
+                    director_task = asyncio.create_task(self.director_commands.get())
+                    director_mode = director_command.mode
+                    message = ChatMessage(
+                        user="观众",
+                        text=director_command.text,
+                        platform="local-control",
+                        room_id=self.room_id,
+                        user_id="ephemeral",
+                        message_id=f"{self.session_id}-control-{uuid4().hex}",
+                        session_id=self.session_id,
+                    )
+                    self.logger.info(
+                        "DIRECTOR command accepted mode=%s chars=%d",
+                        director_mode,
+                        len(message.text),
+                    )
+                else:
+                    incoming = chat_task.result()
+                    if incoming is None:
+                        chat_task = None
+                        break
+                    chat_task = asyncio.create_task(self.chat_input.next_message())
+                    if isinstance(incoming, ViewerEnterEvent):
+                        ducked_song = playback_task is not None and not playback_task.done()
+                        if ducked_song:
+                            for viewer in incoming.viewers:
+                                deferred_welcome_viewers[viewer.user_id] = viewer
+                            self.logger.info(
+                                "WELCOME deferred reason=singing viewers=%d",
+                                len(incoming.viewers),
+                            )
+                        else:
+                            await self._welcome_viewers(
+                                incoming,
+                                action_dispatcher,
+                            )
+                        continue
+                    message = incoming
                 ducked_song = playback_task is not None and not playback_task.done()
 
-                if is_external_song_command(message.text):
+                if director_mode == "repeat":
+                    await self._cancel_idle_cleanups()
+                    await action_dispatcher.reset_now()
+                    self._busy = True
+                    index += 1
+                    try:
+                        await self._speak_system_message(
+                            message.text,
+                            self.outputs.new_reply_path("director_repeat"),
+                            action_dispatcher,
+                            duck_song=ducked_song,
+                            style="自然、清楚地复述给直播间观众。",
+                        )
+                        action_dispatcher.end_turn()
+                        self.logger.info(
+                            "DIRECTOR repeat complete chars=%d llm=false memory_write=false",
+                            len(message.text),
+                        )
+                    finally:
+                        if (
+                            ducked_song
+                            and playback_task is not None
+                            and not playback_task.done()
+                        ):
+                            await self.audio.set_song_volume(
+                                1.0,
+                                self.song_duck_fade_seconds,
+                            )
+                        self._busy = False
+                        self._last_activity = time.monotonic()
+                        self._last_idle_trigger = 0.0
+                        self._next_idle_interval = 0.0
+                    continue
+
+                if not director_mode and is_external_song_command(message.text):
                     self.logger.info(
                         "EXTERNAL_MUSIC command delegated user=%s text=%s",
                         message.user, message.text,
@@ -470,7 +723,9 @@ class VtuberPipeline:
 
                 explicit_command = (
                     parse_explicit_action_command(message.text)
-                    if message.platform in {"terminal", "local-terminal"} else None
+                    if not director_mode
+                    and message.platform in {"terminal", "local-terminal"}
+                    else None
                 )
                 if explicit_command is not None:
                     action_dispatcher.submit_explicit(explicit_command)
@@ -481,7 +736,7 @@ class VtuberPipeline:
                     self._last_activity = time.monotonic()
                     continue
 
-                if self.singing:
+                if self.singing and not director_mode:
                     song_request = self.singing.parse(message.text, message.user)
                     if song_request is not None:
                         self._busy = True
@@ -516,10 +771,16 @@ class VtuberPipeline:
                 audio_path: Path | None = None
                 audio_completed = False
                 try:
-                    message = self._with_persistence_identity(message)
-                    self.logger.info("CHAT user=%s text=%s", message.user, message.text)
-                    reply_context: dict = {}
-                    if self.memory:
+                    persist_turn = not director_mode
+                    if persist_turn:
+                        message = self._with_persistence_identity(message)
+                        self.logger.info("CHAT user=%s text=%s", message.user, message.text)
+                    reply_context: dict = (
+                        self._director_reply_context(director_mode)
+                        if director_mode
+                        else {}
+                    )
+                    if self.memory and persist_turn:
                         self.memory.record_message(message)
                         reply_context = self.memory.build_reply_context(
                             message,
@@ -534,7 +795,7 @@ class VtuberPipeline:
                             len(reply_context["viewer_memories"]),
                         )
                     request_preview = getattr(self.llm, "request_preview", None)
-                    if callable(request_preview):
+                    if callable(request_preview) and persist_turn:
                         inspection = build_llm_request_inspection(
                             self.session_id,
                             message,
@@ -611,17 +872,25 @@ class VtuberPipeline:
 
                     self.outputs.finalize_reply(audio_path)
                     audio_completed = True
-                    self.outputs.dialogue_log.append(
-                        platform=message.platform,
-                        user=message.user,
-                        message=message.text,
-                        llm_reply=response_text,
-                        latency_ms=round(total_turn_ms, 1),
-                        llm_first_delta_ms=round(first_delta_ms, 1),
-                        actions=list(dict.fromkeys(turn_actions)),
-                    )
+                    if persist_turn:
+                        self.outputs.dialogue_log.append(
+                            platform=message.platform,
+                            user=message.user,
+                            message=message.text,
+                            llm_reply=response_text,
+                            latency_ms=round(total_turn_ms, 1),
+                            llm_first_delta_ms=round(first_delta_ms, 1),
+                            actions=list(dict.fromkeys(turn_actions)),
+                        )
+                    elif director_mode == "dialogue":
+                        self._director_dialogue.append(
+                            {
+                                "viewer": message.text,
+                                "assistant": response_text,
+                            }
+                        )
                     self.logger.info("TTS/audio stream complete=%s", audio_path)
-                    if self.memory:
+                    if self.memory and persist_turn:
                         self.memory.record_reply(message.message_id, response_text)
                 finally:
                     if audio_path is not None and not audio_completed:
@@ -636,11 +905,15 @@ class VtuberPipeline:
                     self._next_idle_interval = 0.0
             self.logger.info("PIPELINE complete messages=%d", index)
         finally:
-            for task in (chat_task, song_task, playback_task):
+            for task in (chat_task, director_task, song_task, playback_task):
                 if task is not None and not task.done():
                     task.cancel()
             await asyncio.gather(
-                *(task for task in (chat_task, song_task, playback_task) if task is not None),
+                *(
+                    task
+                    for task in (chat_task, director_task, song_task, playback_task)
+                    if task is not None
+                ),
                 return_exceptions=True,
             )
             prefix_delete = getattr(self.llm, "delete_prefix_cache", None)

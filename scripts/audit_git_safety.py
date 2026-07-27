@@ -18,6 +18,7 @@ FORBIDDEN_PREFIXES = (
     "models/",
     "pretrained_models/",
     "output/",
+    "docs/internal/",
     "data/vts_models/actions/",
     "data/singing/voices/",
 )
@@ -30,6 +31,7 @@ PRIVATE_NAME_PATTERNS = (
     re.compile(r"^data/.*\.(?:sqlite3?|db)(?:-.+)?$", re.IGNORECASE),
     re.compile(r"^data/vts_models/.*\.json$", re.IGNORECASE),
     re.compile(r"^docs/character_.*\.md$", re.IGNORECASE),
+    re.compile(r".*\.(?:key|p12|pfx|pem)$", re.IGNORECASE),
 )
 TEXT_SUFFIXES = {
     ".cfg", ".ini", ".json", ".md", ".ps1", ".py", ".qml", ".toml",
@@ -43,6 +45,14 @@ SECRET_PATTERNS = (
             r"(?!your|example|placeholder)[A-Za-z0-9_./+-]{20,}",
             re.IGNORECASE,
         ),
+    ),
+    (
+        "provider secret token",
+        re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
+    ),
+    (
+        "GitHub token",
+        re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
     ),
     (
         "Bilibili cookie",

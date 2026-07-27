@@ -1,22 +1,71 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ai-vtuber-prototype"
-version = "0.1.0"
-description = "A minimal, replaceable-interface AI VTuber prototype"
+name = "nyx-live"
+version = "0.5.0"
+description = "A streaming-first AI VTuber runtime for LLM, TTS, VTube Studio, memory, and live chat"
+readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+keywords = [
+    "ai-vtuber",
+    "live2d",
+    "streaming",
+    "text-to-speech",
+    "vtube-studio",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+
+[project.urls]
+Homepage = "https://github.com/llc-doc/Nyx_Vtuber_project"
+Documentation = "https://github.com/llc-doc/Nyx_Vtuber_project/tree/main/docs"
+Issues = "https://github.com/llc-doc/Nyx_Vtuber_project/issues"
+Source = "https://github.com/llc-doc/Nyx_Vtuber_project"
 
 [project.optional-dependencies]
 ui = ["PySide6-Essentials>=6.7,<7"]
+vts = ["pyvts==0.3.3"]
 aliyun = ["dashscope>=1.26.4"]
 bilibili = [
-    "blivedm @ git+https://github.com/xfgryujk/blivedm.git@master",
-    "aiohttp>=3.9",
+    "blivedm @ git+https://github.com/xfgryujk/blivedm.git@5a55a288cf2f9d1198d2a394e38233280a795126",
+    "aiohttp>=3.9,<4",
     "brotlicffi>=1.1.0.0",
     "qrcode[pil]>=8,<9",
 ]
+audio = [
+    "sounddevice>=0.5,<1",
+    "soundfile>=0.14,<1",
+]
+local-tts = [
+    "kokoro-onnx==0.4.7",
+    "misaki[zh]==0.7.4",
+    "sounddevice>=0.5,<1",
+    "soundfile>=0.14,<1",
+    "onnxruntime-gpu>=1.23.2",
+]
+dev = [
+    "build>=1.2,<2",
+    "pytest>=8,<9",
+    "pytest-cov>=6,<7",
+    "ruff==0.12.5",
+    "PySide6-Essentials>=6.7,<7",
+]
+
+[project.scripts]
+nyx-live = "ai_vtuber.live_console:main"
+nyx-live-worker = "ai_vtuber.runtime:run"
+nyx-memory = "ai_vtuber.memory_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -27,3 +76,35 @@ ai_vtuber = ["ui/*.qml"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+extend-exclude = [
+    ".deps",
+    ".tts_deps",
+    "DDSP-barbara-6.2",
+    "MSST-GUI-1.4.0",
+    "models",
+    "pretrained_models",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["E402"]
+"tools/acceptance/*.py" = ["E402"]
+
+[tool.coverage.run]
+branch = true
+source = ["ai_vtuber"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+]

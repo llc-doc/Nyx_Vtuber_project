@@ -1,0 +1,25 @@
+{
+  "macros": [
+    {
+      "id": "happy.accept.medium",
+      "semantic": {
+        "emotion": "happy",
+        "intent": "accept",
+        "intensity": "medium"
+      },
+      "steps": [
+        {
+          "atom": "example_smile",
+          "at_seconds": 0.0,
+          "hold_seconds": 1.0
+        },
+        {
+          "atom": "example_nod",
+          "at_seconds": 0.0
+        }
+      ],
+      "priority": 50,
+      "cooldown_seconds": 1.0
+    }
+  ]
+}

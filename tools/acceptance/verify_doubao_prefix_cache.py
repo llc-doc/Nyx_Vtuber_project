@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from ai_vtuber.chat_input import ChatMessage
@@ -303,11 +303,7 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--profile",
-        required=True,
-        help="Local private VTS profile name; the repository does not ship one.",
-    )
+    parser.add_argument("--profile", default="synthetic-profile")
     args = parser.parse_args()
     result = asyncio.run(run(args.profile))
     print(json.dumps(result, ensure_ascii=False, indent=2))

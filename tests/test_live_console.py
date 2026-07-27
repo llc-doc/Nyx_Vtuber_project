@@ -6,6 +6,7 @@ from ai_vtuber.live_console import (
     _write_env_values,
     discover_model_profiles,
 )
+from ai_vtuber.memory import MemoryStore
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,6 +23,36 @@ def test_env_update_preserves_secrets_and_removes_updated_duplicates(tmp_path):
     assert text.count("TTS_OUTPUT_VOLUME=") == 1
     assert "TTS_OUTPUT_VOLUME=0.7" in text
     assert "SONG_OUTPUT_VOLUME=0.8" in text
+
+
+def test_welcome_settings_save_five_templates_as_private_env_json(tmp_path):
+    target = tmp_path / ".env"
+    target.write_text("ARK_API_KEY=keep-secret\n", encoding="utf-8")
+    backend = LiveConsoleBackend()
+    with (
+        patch("ai_vtuber.live_console.ENV_PATH", target),
+        patch.object(backend, "_start_welcome_helper", return_value=True),
+    ):
+        saved = backend.saveWelcomeSettings(
+            True,
+            2.0,
+            6,
+            "{name}，{greeting}～",
+            "欢迎{name}",
+            "今天来了{count}位朋友",
+            "",
+            "",
+        )
+
+    assert saved
+    persisted = target.read_text(encoding="utf-8")
+    assert "ARK_API_KEY=keep-secret" in persisted
+    assert "BILIBILI_WELCOME_TEMPLATES_JSON=" in persisted
+    assert backend.welcomeTemplates == [
+        "{name}，{greeting}～",
+        "欢迎{name}",
+        "今天来了{count}位朋友",
+    ]
 
 
 def test_model_profiles_expose_bound_context(tmp_path):
@@ -72,6 +103,21 @@ def test_local_routes_do_not_require_cloud_credentials():
             "MEMORY_AUTO_MAINTAIN": "0",
         }
     ) == []
+
+
+def test_elevenlabs_route_requires_its_existing_env_credential():
+    env = {
+        "LLM_PROVIDER": "simulated",
+        "TTS_PROVIDER": "elevenlabs",
+        "MEMORY_AUTO_MAINTAIN": "0",
+    }
+
+    assert _missing_api_credentials(env) == [
+        "ElevenLabs API Key（在 .env 中配置）"
+    ]
+
+    env["ELEVENLABS_API_KEY"] = "test-secret"
+    assert _missing_api_credentials(env) == []
 
 
 def test_qml_exposes_single_memory_maintenance_route():
@@ -156,6 +202,125 @@ def test_qml_exposes_separate_visual_action_tuner():
     assert 'objectName: "expressionEnvelope"' in tuner
     assert 'objectName: "expressionParameterList"' in tuner
     assert "currentProfile.modelDir" in console
+
+
+def test_qml_exposes_independent_runtime_viewer_welcome_window():
+    root = Path(__file__).parents[1] / "src" / "ai_vtuber" / "ui"
+    console = (root / "LiveConsole.qml").read_text(encoding="utf-8")
+    welcome = (root / "WelcomeSettingsWindow.qml").read_text(encoding="utf-8")
+    assert 'text: "欢迎配置"' in console
+    assert "welcomeSettingsWindow.openSettings()" in console
+    assert "WelcomeSettingsWindow {" in console
+    assert 'objectName: "welcomeEnabled"' not in console
+    assert "flags: Qt.Window" in welcome
+    assert 'objectName: "welcomeEnabled"' in welcome
+    assert 'objectName: "welcomeBatchSeconds"' in welcome
+    assert 'objectName: "welcomeMaxPerMinute"' in welcome
+    assert "model: 5" in welcome
+    assert "liveBackend.saveWelcomeSettings(" in welcome
+    assert "liveBackend.previewWelcome(" in welcome
+    assert 'objectName: "welcomePreviewButton"' in welcome
+    assert "liveBackend.welcomePreviewStatus" in welcome
+    assert "直播中 · 保存后立即生效" in welcome
+    assert "onClosing: function(closeEvent)" in welcome
+    assert 'objectName: "welcomeUnsavedClosePopup"' in welcome
+
+
+def test_qml_exposes_local_director_modes_on_main_console():
+    console = (
+        Path(__file__).parents[1] / "src" / "ai_vtuber" / "ui" / "LiveConsole.qml"
+    ).read_text(encoding="utf-8")
+    assert 'text: "本地导演"' in console
+    assert 'objectName: "directorMode"' in console
+    assert 'model: ["复述", "对话", "提示"]' in console
+    assert 'objectName: "directorInput"' in console
+    assert 'objectName: "directorSendButton"' in console
+    assert "liveBackend.sendDirectorCommand(" in console
+    assert "三种模式均不写入观众记忆" in console
+
+
+def test_qml_exposes_editable_viewer_memory_manager():
+    root = Path(__file__).parents[1] / "src" / "ai_vtuber" / "ui"
+    console = (root / "LiveConsole.qml").read_text(encoding="utf-8")
+    manager = (root / "MemoryManagerWindow.qml").read_text(encoding="utf-8")
+    assert 'text: "查看与编辑观众记忆"' in console
+    assert "memoryManagerWindow.openManager()" in console
+    assert "MemoryManagerWindow {" in console
+    assert 'objectName: "memoryViewerList"' in manager
+    assert 'objectName: "viewerMemoryList"' in manager
+    assert 'objectName: "memoryContent"' in manager
+    assert "liveBackend.saveViewerMemory(" in manager
+    assert "liveBackend.deleteViewerMemory(" in manager
+    assert "liveBackend.restoreViewerMemory(" in manager
+    assert "锁定记忆不会被场后自动维护更新或删除" in manager
+    assert "当前直播仍使用开播时的不可变记忆快照" in manager
+
+
+def test_live_console_memory_manager_crud_uses_selected_profile_database(tmp_path):
+    database = tmp_path / "memory.sqlite3"
+    store = MemoryStore(database)
+    session_id = store.start_session("SyntheticProfile", "100")
+    from ai_vtuber.chat_input import ChatMessage
+
+    item = ChatMessage(
+        "测试观众",
+        "你好",
+        "bilibili",
+        "100",
+        "u1",
+        "m1",
+        session_id,
+    )
+    store.record_message(item)
+    store.record_reply("m1", "你好呀")
+    store.finish_session(session_id)
+    store.close()
+
+    backend = LiveConsoleBackend()
+    backend._profiles = [
+        {
+            "id": "synthetic",
+            "name": "SyntheticProfile",
+            "memory": str(database),
+        }
+    ]
+    backend._selected_profile = "synthetic"
+    backend.refreshMemoryManager("", False)
+
+    assert backend.memoryViewers[0]["nickname"] == "测试观众"
+    assert backend.selectedMemoryOwner == "bilibili:u1"
+    assert backend.saveViewerMemory(
+        0,
+        "preference",
+        "喜欢安静的直播",
+        4,
+        0.95,
+        True,
+    )
+    memory_id = backend.viewerMemories[0]["id"]
+    assert backend.viewerMemories[0]["operator_locked"] == 1
+    assert backend.deleteViewerMemory(memory_id)
+    assert backend.viewerMemories == []
+    backend.refreshMemoryManager("", True)
+    assert backend.viewerMemories[0]["status"] == "deleted"
+
+
+def test_director_command_is_sent_only_when_live():
+    backend = LiveConsoleBackend()
+    with patch.object(backend, "_send_control") as send:
+        assert not backend.sendDirectorCommand("repeat", "测试")
+        send.assert_not_called()
+
+        backend._status = "live"
+        backend._control_port = 12345
+        assert backend.sendDirectorCommand("dialogue", "你好")
+
+    payload = send.call_args.args[0]
+    assert payload == {
+        "command": "director_command",
+        "mode": "dialogue",
+        "text": "你好",
+    }
 
 
 def test_cache_token_finder_handles_nested_provider_usage():

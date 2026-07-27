@@ -15,7 +15,8 @@ VTS_MODEL_SETTINGS_DIR=data/vts_models
 `run_interactive_live.py` 根据 `VTS_MODEL_DIR` 的目录名加载同名 JSON。不同角色应使用
 不同 JSON、动作目录和 SQLite 文件。
 
-最小结构示意（不要把真实名称和热键复制到公开模板）：
+可先复制 [`examples/vts/`](../../examples/vts/) 下通过自动测试的合成配置。最小结构示意
+如下（不要把真实名称和热键复制到公开模板）：
 
 ```json
 {

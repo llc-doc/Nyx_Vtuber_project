@@ -252,6 +252,12 @@ ApplicationWindow {
                 )
             }
             GlowButton {
+                text: "欢迎配置"
+                implicitWidth: 98
+                quiet: true
+                onClicked: welcomeSettingsWindow.openSettings()
+            }
+            GlowButton {
                 text: liveBackend.apiSetupComplete ? "API 设置  ✓" : "API 设置  !"
                 implicitWidth: 112
                 quiet: true
@@ -483,6 +489,12 @@ ApplicationWindow {
                         enabled: liveBackend.canStartLive
                         onClicked: liveBackend.maintainMemory()
                     }
+                    GlowButton {
+                        Layout.fillWidth: true
+                        text: "查看与编辑观众记忆"
+                        quiet: true
+                        onClicked: memoryManagerWindow.openManager()
+                    }
                     AppText {
                         Layout.fillWidth: true
                         text: "防重复提交；失败时保留原始弹幕，不写入半套记忆。"
@@ -573,10 +585,13 @@ ApplicationWindow {
                                         id: ttsProvider
                                         Layout.fillWidth: true
                                         enabled: liveBackend.canStartLive
-                                        model: ["aliyun_dashscope", "cosyvoice_service", "cosyvoice", "kokoro"]
+                                        model: ["simulated", "aliyun_dashscope", "cosyvoice_service", "cosyvoice", "kokoro", "elevenlabs"]
                                         Component.onCompleted: currentIndex = Math.max(0, model.indexOf(liveBackend.ttsProvider))
                                         onActivated: {
-                                            if (currentText === "aliyun_dashscope") {
+                                            if (currentText === "simulated") {
+                                                ttsModel.text = "built-in tone"
+                                                ttsVoice.text = ""
+                                            } else if (currentText === "aliyun_dashscope") {
                                                 ttsModel.text = "cosyvoice-v3-flash"
                                                 if (!ttsVoice.text) ttsVoice.text = "longfeifei_v3"
                                             } else if (currentText === "kokoro") {
@@ -584,6 +599,9 @@ ApplicationWindow {
                                                 ttsVoice.text = "zf_001"
                                             } else if (currentText === "cosyvoice") {
                                                 ttsModel.text = "pretrained_models/Fun-CosyVoice3-0.5B"
+                                            } else if (currentText === "elevenlabs") {
+                                                ttsModel.text = "eleven_multilingual_v2"
+                                                ttsVoice.text = "JBFqnCBsd6RMkjVDRZzb"
                                             } else {
                                                 ttsModel.text = "127.0.0.1:8765"
                                             }
@@ -613,77 +631,160 @@ ApplicationWindow {
                     }
                 }
 
-                Card {
+                RowLayout {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 190
                     Layout.minimumHeight: 190
                     Layout.maximumHeight: 190
-                    ColumnLayout {
-                        anchors.fill: parent; anchors.margins: 20; spacing: 12
+                    spacing: 16
+                    Card {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        ColumnLayout {
+                            anchors.fill: parent; anchors.margins: 20; spacing: 12
+                            RowLayout {
+                                Layout.fillWidth: true
+                                AppText { text: "直播混音"; font.pixelSize: 15; font.weight: Font.DemiBold }
+                                AppText { text: "运行时实时生效"; font.pixelSize: 10; color: window.cyan }
+                                Item { Layout.fillWidth: true }
+                                AppText { text: "独立主音量"; font.pixelSize: 10; color: window.textSecondary }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 24
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        AppText { text: "TTS 输出"; font.pixelSize: 12 }
+                                        Item { Layout.fillWidth: true }
+                                        AppText { text: Math.round(ttsSlider.value * 100) + "%"; color: window.cyan; font.pixelSize: 12; font.weight: Font.Bold }
+                                    }
+                                    Slider {
+                                        id: ttsSlider
+                                        Layout.fillWidth: true
+                                        from: 0; to: 1; value: liveBackend.ttsVolume
+                                        onMoved: liveBackend.setTtsVolume(value)
+                                        background: Rectangle {
+                                            x: parent.leftPadding; y: parent.topPadding + parent.availableHeight / 2 - height / 2
+                                            width: parent.availableWidth; height: 5; radius: 3; color: "#1B2A35"
+                                            Rectangle { width: parent.width * ttsSlider.visualPosition; height: parent.height; radius: 3; color: window.cyan }
+                                        }
+                                        handle: Rectangle {
+                                            x: ttsSlider.leftPadding + ttsSlider.visualPosition * (ttsSlider.availableWidth - width)
+                                            y: ttsSlider.topPadding + ttsSlider.availableHeight / 2 - height / 2
+                                            width: 18; height: 18; radius: 9; color: window.textPrimary
+                                            border.color: window.cyan; border.width: 4
+                                        }
+                                    }
+                                    AppText { text: "AI 说话、系统播报"; color: window.textSecondary; font.pixelSize: 10 }
+                                }
+                                Rectangle { width: 1; Layout.fillHeight: true; color: window.stroke }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        AppText { text: "点唱输出"; font.pixelSize: 12 }
+                                        Item { Layout.fillWidth: true }
+                                        AppText { text: Math.round(songSlider.value * 100) + "%"; color: window.violet; font.pixelSize: 12; font.weight: Font.Bold }
+                                    }
+                                    Slider {
+                                        id: songSlider
+                                        Layout.fillWidth: true
+                                        from: 0; to: 1; value: liveBackend.songVolume
+                                        onMoved: liveBackend.setSongVolume(value)
+                                        background: Rectangle {
+                                            x: parent.leftPadding; y: parent.topPadding + parent.availableHeight / 2 - height / 2
+                                            width: parent.availableWidth; height: 5; radius: 3; color: "#1B2A35"
+                                            Rectangle { width: parent.width * songSlider.visualPosition; height: parent.height; radius: 3; color: window.violet }
+                                        }
+                                        handle: Rectangle {
+                                            x: songSlider.leftPadding + songSlider.visualPosition * (songSlider.availableWidth - width)
+                                            y: songSlider.topPadding + songSlider.availableHeight / 2 - height / 2
+                                            width: 18; height: 18; radius: 9; color: window.textPrimary
+                                            border.color: window.violet; border.width: 4
+                                        }
+                                    }
+                                    AppText { text: "本地点唱；说话时仍自动压低"; color: window.textSecondary; font.pixelSize: 10 }
+                                }
+                            }
+                        }
+                    }
+
+                    Card {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 18
+                        spacing: 9
                         RowLayout {
                             Layout.fillWidth: true
-                            AppText { text: "直播混音"; font.pixelSize: 15; font.weight: Font.DemiBold }
-                            AppText { text: "运行时实时生效"; font.pixelSize: 10; color: window.cyan }
+                            AppText {
+                                text: "本地导演"
+                                font.pixelSize: 15
+                                font.weight: Font.DemiBold
+                            }
+                            AppText {
+                                text: directorMode.currentText === "复述"
+                                      ? "不经过 LLM，仅合成原文"
+                                      : directorMode.currentText === "对话"
+                                        ? "作为匿名观众消息公开回应"
+                                        : "作为私有表演指令自然执行"
+                                font.pixelSize: 10
+                                color: window.textSecondary
+                            }
                             Item { Layout.fillWidth: true }
-                            AppText { text: "独立主音量"; font.pixelSize: 10; color: window.textSecondary }
+                            AppText {
+                                text: liveBackend.status === "live" ? "仅本机 · 已就绪" : "开播后可用"
+                                font.pixelSize: 10
+                                color: liveBackend.status === "live" ? window.cyan : window.textSecondary
+                            }
                         }
                         RowLayout {
-                            Layout.fillWidth: true; spacing: 24
-                            ColumnLayout {
-                                Layout.fillWidth: true; spacing: 6
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    AppText { text: "TTS 输出"; font.pixelSize: 12 }
-                                    Item { Layout.fillWidth: true }
-                                    AppText { text: Math.round(ttsSlider.value * 100) + "%"; color: window.cyan; font.pixelSize: 12; font.weight: Font.Bold }
-                                }
-                                Slider {
-                                    id: ttsSlider
-                                    Layout.fillWidth: true
-                                    from: 0; to: 1; value: liveBackend.ttsVolume
-                                    onMoved: liveBackend.setTtsVolume(value)
-                                    background: Rectangle {
-                                        x: parent.leftPadding; y: parent.topPadding + parent.availableHeight / 2 - height / 2
-                                        width: parent.availableWidth; height: 5; radius: 3; color: "#1B2A35"
-                                        Rectangle { width: parent.width * ttsSlider.visualPosition; height: parent.height; radius: 3; color: window.cyan }
-                                    }
-                                    handle: Rectangle {
-                                        x: ttsSlider.leftPadding + ttsSlider.visualPosition * (ttsSlider.availableWidth - width)
-                                        y: ttsSlider.topPadding + ttsSlider.availableHeight / 2 - height / 2
-                                        width: 18; height: 18; radius: 9; color: window.textPrimary
-                                        border.color: window.cyan; border.width: 4
-                                    }
-                                }
-                                AppText { text: "AI 说话、系统播报"; color: window.textSecondary; font.pixelSize: 10 }
+                            Layout.fillWidth: true
+                            spacing: 10
+                            ModernCombo {
+                                id: directorMode
+                                objectName: "directorMode"
+                                implicitWidth: 112
+                                enabled: liveBackend.status === "live"
+                                model: ["复述", "对话", "提示"]
                             }
-                            Rectangle { width: 1; Layout.fillHeight: true; color: window.stroke }
-                            ColumnLayout {
-                                Layout.fillWidth: true; spacing: 6
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    AppText { text: "点唱输出"; font.pixelSize: 12 }
-                                    Item { Layout.fillWidth: true }
-                                    AppText { text: Math.round(songSlider.value * 100) + "%"; color: window.violet; font.pixelSize: 12; font.weight: Font.Bold }
-                                }
-                                Slider {
-                                    id: songSlider
-                                    Layout.fillWidth: true
-                                    from: 0; to: 1; value: liveBackend.songVolume
-                                    onMoved: liveBackend.setSongVolume(value)
-                                    background: Rectangle {
-                                        x: parent.leftPadding; y: parent.topPadding + parent.availableHeight / 2 - height / 2
-                                        width: parent.availableWidth; height: 5; radius: 3; color: "#1B2A35"
-                                        Rectangle { width: parent.width * songSlider.visualPosition; height: parent.height; radius: 3; color: window.violet }
-                                    }
-                                    handle: Rectangle {
-                                        x: songSlider.leftPadding + songSlider.visualPosition * (songSlider.availableWidth - width)
-                                        y: songSlider.topPadding + songSlider.availableHeight / 2 - height / 2
-                                        width: 18; height: 18; radius: 9; color: window.textPrimary
-                                        border.color: window.violet; border.width: 4
-                                    }
-                                }
-                                AppText { text: "本地点唱；说话时仍自动压低"; color: window.textSecondary; font.pixelSize: 10 }
+                            ModernField {
+                                id: directorInput
+                                objectName: "directorInput"
+                                Layout.fillWidth: true
+                                enabled: liveBackend.status === "live"
+                                maximumLength: 500
+                                placeholderText: directorMode.currentText === "复述"
+                                                 ? "输入要让 VTuber 原样说出的内容"
+                                                 : directorMode.currentText === "对话"
+                                                   ? "输入一条不会暴露本地身份的模拟弹幕"
+                                                   : "输入希望 VTuber 自然完成的表演要求"
+                                onAccepted: directorSendButton.send()
                             }
+                            GlowButton {
+                                id: directorSendButton
+                                objectName: "directorSendButton"
+                                text: "发送"
+                                implicitWidth: 88
+                                enabled: liveBackend.status === "live"
+                                         && directorInput.text.trim().length > 0
+                                function send() {
+                                    var codes = ["repeat", "dialogue", "instruction"]
+                                    liveBackend.sendDirectorCommand(
+                                            codes[directorMode.currentIndex],
+                                            directorInput.text
+                                        )
+                                }
+                                onClicked: send()
+                            }
+                        }
+                        AppText {
+                            text: "非抢占式队列：等待当前语音结束后执行；三种模式均不写入观众记忆。"
+                            font.pixelSize: 10
+                            color: window.textSecondary
+                        }
                         }
                     }
                 }
@@ -760,6 +861,10 @@ ApplicationWindow {
         function onApiSettingsRequested() {
             apiSettingsPopup.open()
         }
+        function onDirectorCommandAccepted() {
+            directorInput.clear()
+            directorInput.forceActiveFocus()
+        }
     }
 
     Connections {
@@ -773,6 +878,14 @@ ApplicationWindow {
 
     ActionTunerWindow {
         id: actionTunerWindow
+    }
+
+    WelcomeSettingsWindow {
+        id: welcomeSettingsWindow
+    }
+
+    MemoryManagerWindow {
+        id: memoryManagerWindow
     }
 
     Popup {

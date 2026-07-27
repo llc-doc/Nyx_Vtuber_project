@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 from collections.abc import Callable
@@ -21,12 +22,16 @@ class RuntimeControlServer:
         port: int = 0,
         logger: logging.Logger | None = None,
         shutdown_callback: Callable[[], Any] | None = None,
+        welcome_settings_callback: Callable[[dict[str, Any]], Any] | None = None,
+        director_command_callback: Callable[[str, str], Any] | None = None,
     ):
         self.audio = audio
         self.host = host
         self.port = int(port)
         self.logger = logger or logging.getLogger("ai_vtuber")
         self.shutdown_callback = shutdown_callback
+        self.welcome_settings_callback = welcome_settings_callback
+        self.director_command_callback = director_command_callback
         self._server: asyncio.Server | None = None
 
     async def start(self) -> int:
@@ -62,6 +67,28 @@ class RuntimeControlServer:
             volume = self._volume(request.get("value"))
             await self.audio.set_song_master_volume(volume)
             return {"ok": True, "song_volume": volume}
+        if command == "set_welcome_settings":
+            if self.welcome_settings_callback is None:
+                raise ValueError("viewer welcome is unavailable")
+            settings = self.welcome_settings_callback(request)
+            if inspect.isawaitable(settings):
+                settings = await settings
+            return {"ok": True, "welcome": settings}
+        if command == "director_command":
+            if self.director_command_callback is None:
+                raise ValueError("director control is unavailable")
+            mode = str(request.get("mode", "")).strip().casefold()
+            if mode not in {"repeat", "dialogue", "instruction"}:
+                raise ValueError("director mode must be repeat, dialogue, or instruction")
+            text = str(request.get("text", "")).strip()
+            if not text:
+                raise ValueError("director text must not be empty")
+            if len(text) > 500:
+                raise ValueError("director text must not exceed 500 characters")
+            result = self.director_command_callback(mode, text)
+            if inspect.isawaitable(result):
+                result = await result
+            return {"ok": True, "director": result}
         if command == "shutdown":
             if self.shutdown_callback is not None:
                 asyncio.get_running_loop().call_soon(self.shutdown_callback)

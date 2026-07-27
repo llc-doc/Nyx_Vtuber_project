@@ -14,5 +14,9 @@
   ],
   "queue_maxsize": 128,
   "deduplicate_seconds": 3,
-  "min_interval_seconds": 0
+  "min_interval_seconds": 0,
+  "welcome_enabled": true,
+  "welcome_batch_seconds": 3,
+  "welcome_max_per_minute": 4,
+  "welcome_uid_cooldown_seconds": 1800
 }

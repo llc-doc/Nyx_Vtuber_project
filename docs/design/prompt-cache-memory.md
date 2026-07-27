@@ -3,7 +3,7 @@
 更新日期：2026-07-25
 
 本文只描述当前代码路径，不是未来设计草案。真实方舟验收数据见
-[方舟显式前缀缓存验收报告](方舟显式前缀缓存验收报告_2026-07-25.md)。
+[方舟显式前缀缓存验收报告](../reports/ark-prefix-cache-acceptance-2026-07-25.md)。
 
 ## 1. 核心结论
 
@@ -15,7 +15,8 @@
        ├─ character_prompt
        ├─ 固定中文口语回复规则
        ├─ n/h/m/s/q 紧凑动态字段协议与隔离规则
-       └─ <ACT:emotion.intent.intensity[.style]> 动作协议
+       ├─ <ACT:emotion.intent.intensity[.style]> 情绪协议
+       └─ <MOTION:motion.intensity> 可见身体动作协议
 
 每条普通弹幕
   └─ previous_response_id = 同一个角色根响应 ID
@@ -50,7 +51,7 @@
   "input": [
     {
       "role": "system",
-      "content": "<character_prompt + 固定回复规则 + 紧凑动态字段协议 + 动作协议>"
+      "content": "<character_prompt + 固定规则 + 紧凑字段协议 + ACT/MOTION 协议>"
     }
   ],
   "store": true,
@@ -173,8 +174,8 @@ SQLite 组装的 `recent_viewer_dialogue`，而不是方舟响应链。
 - 假设弹幕对应的真实动态 JSON；
 - 实际前缀响应 ID、到期时间和删除状态；
 - 主模型返回的 `cached_tokens`、总输入、未缓存输入和缓存命中率；
-- 明确标注命中对象是完整角色 system 前缀，并列出人设、固定规则、紧凑字段协议和
-  动作协议；
+- 明确标注命中对象是完整角色 system 前缀，并列出人设、固定规则、紧凑字段协议、
+  ACT 情绪协议和 MOTION 身体动作协议；
 - 将昵称、弹幕、当前 UID 最近对话、长期记忆和直播状态还原为可读列表，而不是
   转义 JSON；
 - 将平台、UID、房间显示为“本地路由（未发送给 LLM）”，避免把本地诊断信息误认为
@@ -191,7 +192,8 @@ SQLite 组装的 `recent_viewer_dialogue`，而不是方舟响应链。
 - `prefix_cache_deleted`
 - `prefix_cache_delete_failed`
 
-日志不会记录 API Key。
+`llm_request` 只记录一次实际紧凑 `request`，不再并列复制 `raw_danmaku` 和展开后的
+`reply_context`。本地路由所需 `owner_id` 仍保留；日志不会记录 API Key。
 
 ## 9. 回归测试
 

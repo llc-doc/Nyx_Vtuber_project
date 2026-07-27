@@ -1,0 +1,9 @@
+{
+  "expressions": {
+    "example_smile": {
+      "file": "example_smile.exp3.json",
+      "fade_seconds": 0.25,
+      "repeat_count": 1
+    }
+  }
+}

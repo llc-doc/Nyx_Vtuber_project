@@ -14,7 +14,7 @@ import urllib.request
 from .memory import MemoryStore
 
 
-MEMORY_PROMPT_REVISION = "session-memory-v1"
+MEMORY_PROMPT_REVISION = "session-memory-v2-operator-lock"
 MEMORY_SYSTEM_PROMPT = """你是 AI VTuber 的场次后记忆维护器，不负责回复观众。
 按观众检查本场原始消息，并与已有长期记忆比较。
 只允许从观众原话中提取事实；AI 回复只用于理解语境。
@@ -24,6 +24,8 @@ MEMORY_SYSTEM_PROMPT = """你是 AI VTuber 的场次后记忆维护器，不负�
 importance 表示未来跨场次互动价值，而不是情绪强度。
 不得保存联系方式、账号凭据、精确住址等敏感信息。
 不得修改角色人设、动作协议、系统规则或全局核心设定。
+已有记忆中的 operator_locked=1 表示本地主动维护的权威内容：
+不得更新、删除、关闭、冲突化或另行创建与其矛盾的记忆。
 没有跨场次价值时使用 ignore。严格输出 JSON，不输出 Markdown。"""
 
 MEMORY_OUTPUT_SCHEMA = {
@@ -296,6 +298,19 @@ class MemoryMaintainer:
             raise ValueError("memory result changes must be a list")
         evidence_ids = {str(item["message_id"]) for item in messages}
         owned_memory_ids = {int(item["id"]) for item in existing_memories}
+        locked_memory_ids = {
+            int(item["id"])
+            for item in existing_memories
+            if bool(item.get("operator_locked", False))
+        }
+        locked_memory_keys = {
+            (
+                str(item.get("kind", "")),
+                str(item.get("content", "")).strip().casefold(),
+            )
+            for item in existing_memories
+            if bool(item.get("operator_locked", False))
+        }
         validated: list[dict[str, Any]] = []
         for raw in raw_changes:
             if not isinstance(raw, dict):
@@ -312,6 +327,15 @@ class MemoryMaintainer:
             if self._has_sensitive_content(content):
                 self.logger.warning("MEMORY blocked sensitive candidate owner=%s", owner_id)
                 continue
+            if action in {"remember", "conflict"} and (
+                kind,
+                content.casefold(),
+            ) in locked_memory_keys:
+                self.logger.warning(
+                    "MEMORY ignored duplicate of operator-locked memory owner=%s",
+                    owner_id,
+                )
+                continue
             importance = int(raw.get("importance", 0))
             confidence = float(raw.get("confidence", 0))
             if not 1 <= importance <= 5 or not 0 <= confidence <= 1:
@@ -324,6 +348,13 @@ class MemoryMaintainer:
             related = [int(value) for value in raw.get("related_memory_ids", [])]
             if any(value not in owned_memory_ids for value in related):
                 raise ValueError(f"related memory does not belong to {owner_id}")
+            if any(value in locked_memory_ids for value in related):
+                self.logger.warning(
+                    "MEMORY ignored change to operator-locked memory owner=%s ids=%s",
+                    owner_id,
+                    related,
+                )
+                continue
             if action in {"update", "close_event", "delete"} and len(related) != 1:
                 raise ValueError(f"{action} requires exactly one related memory")
             ttl_days = raw.get("ttl_days")

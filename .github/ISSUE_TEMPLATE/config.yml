@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security report
+    url: https://github.com/llc-doc/Nyx_Vtuber_project/security
+    about: Do not disclose vulnerabilities or credentials in a public issue.

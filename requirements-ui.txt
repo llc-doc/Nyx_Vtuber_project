@@ -1,1 +1,2 @@
-PySide6-Essentials>=6.7,<7
+# Compatibility install profile. Canonical dependency metadata lives in pyproject.toml.
+-e .[ui]

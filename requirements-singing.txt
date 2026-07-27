@@ -1,2 +1,2 @@
-sounddevice>=0.5
-soundfile>=0.14
+# Compatibility install profile. Canonical dependency metadata lives in pyproject.toml.
+-e .[audio]

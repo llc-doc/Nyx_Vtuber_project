@@ -17,7 +17,7 @@
 执行脚本：
 
 ```powershell
-python -u scripts/verify_doubao_prefix_cache.py --profile "<本机私有配置名>"
+python -u tools/acceptance/verify_doubao_prefix_cache.py
 ```
 
 脚本使用生产 `DoubaoLLMEngine`、`MemoryStore` 和动态上下文组装逻辑，而不是另写一套
@@ -37,7 +37,7 @@ python -u scripts/verify_doubao_prefix_cache.py --profile "<本机私有配置�
 
 因此点击“首次开播 / 重置上下文”不会产生主模型 token 或缓存存储费用。
 
-## 3. 一键开播与缓存内容
+## 3. 一键开播与缓存内容（2026-07-25 紧凑输入基线）
 
 一键开播加载角色和动作注册表后，创建一个显式前缀响应。优化后的真实测试前缀：
 
@@ -160,7 +160,7 @@ python -u scripts/verify_doubao_prefix_cache.py --profile "<本机私有配置�
 本次输入/输出长度估算，不是账户账单承诺。输出 token 占成本较大，实际直播费用还会随
 回复长度、长期记忆和动态上下文增长而变化。
 
-对于当前 580-token 稳定前缀，显式缓存已经在第一个自然小时内表现出正收益。前缀越长、
+对于该阶段 580-token 稳定前缀，显式缓存已经在第一个自然小时内表现出正收益。前缀越长、
 弹幕越多，收益越明显；极短直播的绝对金额仍很小。正常下播主动删除是正确策略，因为
 跨小时保留空闲缓存只会增加存储费，下一场重新创建的成本很低。
 
@@ -169,7 +169,47 @@ python -u scripts/verify_doubao_prefix_cache.py --profile "<本机私有配置�
 - [方舟上下文缓存文档](https://www.volcengine.com/docs/82379/1602228?lang=zh)
 - [豆包大模型产品与价格入口](https://www.volcengine.com/product/doubao/)
 
-## 8. 最终判定
+## 8. 2026-07-26 ACT + MOTION 扩展复验
+
+为解决“台词声称点头，但本地实际执行 `react → recoil` 后缩”的问题，生产前缀新增
+`<MOTION:motion.intensity>` 协议，并保留 `<ACT:emotion.intent.intensity[.style]>`
+情绪协议。缓存中包含两套坐标格式、允许词表、组合及否定规则，不包含完整 Atom、
+Macro、VTS 热键、曲线和参数值。
+
+执行：
+
+```powershell
+python -u tools/acceptance/verify_doubao_motion_protocol.py --profile "<本机角色配置名>"
+```
+
+真实结果：
+
+- 新前缀输入：825 tokens；
+- 7/7 合成场景通过；
+- 每条请求均返回 `cached_tokens = 825`；
+- 用力点头：`MOTION=nod.high`；
+- 轻摇头拒绝：`ACT=shy.refuse.medium` + `MOTION=shake_head.low`；
+- 好奇歪头：`ACT=curious.question.medium` + `MOTION=tilt_left.medium`；
+- 温柔前倾安慰：`ACT=warm.comfort.high.gentle` + `MOTION=lean_forward.medium`；
+- 惊讶后缩：`ACT=surprised.question.high` + `MOTION=recoil.high`；
+- 开心弹跳：`ACT=happy.celebrate.medium` + `MOTION=bounce.low`；
+- “只解释点头但不要执行”的否定对照没有输出 MOTION；
+- 测试缓存在 `finally` 中删除成功。
+
+相比 580-token 基线，新增动作语义规则使稳定前缀增加 245 tokens。因为它仍是缓存命中
+输入，每条弹幕的增量约为 `245 × ¥0.12 / 1,000,000 = ¥0.0000000294`；一万条弹幕
+约增加 ¥0.000294。825 tokens 保留一个自然小时的存储费上限约 ¥0.00001403。
+这项增加换取了台词与可见动作的一致性，并未把完整动作库放入提示词。
+
+本地执行链另有以下验证：
+
+- 81 项全量单元/集成测试；
+- 30 组离线语义动作案例；
+- 64 个组合层完整性审计；
+- 同一句 ACT + MOTION 动作束测试确认保留表情，并由显式 MOTION 覆盖冲突运动通道；
+- 当前 41 个 Atom、34 个 Macro、12 条曲线仍全部通过模型专属资产审计。
+
+## 9. 最终判定
 
 实现满足“一个角色一个显式前缀缓存、每条弹幕只引用角色根和当前 UID 在本地筛选出的
 紧凑动态 JSON、绝不串联弹幕回复”的要求。缓存创建失败会停止普通 LLM 请求；下播主

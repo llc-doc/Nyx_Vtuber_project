@@ -1,0 +1,9 @@
+{
+  "accepted_atom_ids": [
+    "example_smile",
+    "example_nod"
+  ],
+  "accepted_macro_ids": [
+    "happy.accept.medium"
+  ]
+}

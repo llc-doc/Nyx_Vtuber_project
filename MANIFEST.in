@@ -1,0 +1,17 @@
+include LICENSE
+include README.md
+include pyproject.toml
+recursive-include src/ai_vtuber *.py *.qml
+
+prune .github
+prune data
+prune docs
+prune examples
+prune scripts
+prune tests
+prune tools
+
+global-exclude .env .env.*
+global-exclude *.py[cod] __pycache__
+global-exclude *.sqlite3 *.db
+global-exclude *.wav *.flac *.mp3

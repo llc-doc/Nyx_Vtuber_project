@@ -1,0 +1,33 @@
+{
+  "default_voice_id": "example_voice",
+  "voice_configs": [
+    "examples/singing/voice.example.json"
+  ],
+  "library": {
+    "root": "output/singing",
+    "extensions": [
+      ".wav",
+      ".flac",
+      ".ogg",
+      ".mp3"
+    ]
+  },
+  "runtime": {
+    "duck_volume": 0.05,
+    "duck_fade_seconds": 1.0,
+    "external_music": {
+      "enabled": false,
+      "bili_ncm_url": "http://127.0.0.1:5555",
+      "timeout_seconds": 5.0
+    }
+  },
+  "msst": {
+    "python": "<private-msst-python>",
+    "ffmpeg": "ffmpeg",
+    "config_path": "<private-msst-config>",
+    "checkpoint": "<private-msst-checkpoint>"
+  },
+  "ddsp": {
+    "python": "<private-ddsp-python>"
+  }
+}

@@ -61,7 +61,7 @@ class RecordingMemoryLLM:
 
 def test_session_context_is_scoped_to_current_uid(tmp_path):
     store = MemoryStore(tmp_path / "memory.sqlite3")
-    session_id = store.start_session("SyntheticProfile", "100")
+    session_id = store.start_session("synthetic-profile", "100")
     first = message(session_id, "m1", "u1", "甲", "我喜欢草莓蛋糕")
     second = message(session_id, "m2", "u2", "乙", "我喜欢巧克力")
     current = message(session_id, "m3", "u1", "甲", "你还记得吗")
@@ -70,7 +70,7 @@ def test_session_context_is_scoped_to_current_uid(tmp_path):
         store.record_reply(item.message_id, reply)
     store.record_message(current)
 
-    context = store.build_reply_context(current, "SyntheticProfile")
+    context = store.build_reply_context(current, "synthetic-profile")
 
     assert context["recent_dialogue"] == [
         {"viewer": "我喜欢草莓蛋糕", "assistant": "记得"}
@@ -148,11 +148,11 @@ def test_recent_dialogue_crosses_sessions_but_stays_uid_profile_and_24h_scoped(
 
 def test_stale_live_session_can_be_recovered_for_manual_maintenance(tmp_path):
     store = MemoryStore(tmp_path / "memory.sqlite3")
-    session_id = store.start_session("SyntheticProfile", "100")
+    session_id = store.start_session("synthetic-profile", "100")
 
-    assert store.recover_interrupted_sessions("SyntheticProfile") == 1
+    assert store.recover_interrupted_sessions("synthetic-profile") == 1
     assert store.session(session_id)["state"] == "interrupted"
-    assert store.latest_maintainable_session("SyntheticProfile") == session_id
+    assert store.latest_maintainable_session("synthetic-profile") == session_id
     store.close()
 
 
@@ -165,26 +165,26 @@ def test_live_session_uses_an_immutable_long_term_memory_snapshot(tmp_path):
             profile_id, scope, owner_id, kind, content, importance, confidence,
             status, source_session_id, source_message_ids_json, created_at, updated_at
         ) VALUES (
-            'SyntheticProfile', 'user', 'bilibili:u1', 'preference', '喜欢草莓',
+            'synthetic-profile', 'user', 'bilibili:u1', 'preference', '喜欢草莓',
             4, 0.95, 'confirmed', 'seed', '[]', ?, ?
         )
         """,
         (now, now),
     )
     store.connection.commit()
-    first_session = store.start_session("SyntheticProfile", "100")
+    first_session = store.start_session("synthetic-profile", "100")
     store.connection.execute(
         "UPDATE memories_v2 SET content='喜欢巧克力', updated_at=?",
         (now,),
     )
     store.connection.commit()
-    second_session = store.start_session("SyntheticProfile", "100")
+    second_session = store.start_session("synthetic-profile", "100")
 
     first_snapshot = store.recall(
-        "SyntheticProfile", "bilibili:u1", "喜欢", first_session
+        "synthetic-profile", "bilibili:u1", "喜欢", first_session
     )
     second_snapshot = store.recall(
-        "SyntheticProfile", "bilibili:u1", "喜欢", second_session
+        "synthetic-profile", "bilibili:u1", "喜欢", second_session
     )
 
     assert first_snapshot[0].content == "喜欢草莓"
@@ -194,7 +194,7 @@ def test_live_session_uses_an_immutable_long_term_memory_snapshot(tmp_path):
 
 def test_end_of_session_maintenance_is_uid_scoped_atomic_and_idempotent(tmp_path):
     store = MemoryStore(tmp_path / "memory.sqlite3")
-    session_id = store.start_session("SyntheticProfile", "100")
+    session_id = store.start_session("synthetic-profile", "100")
     for item in (
         message(session_id, "m1", "u1", "甲", "我喜欢草莓蛋糕"),
         message(session_id, "m2", "u2", "乙", "我喜欢草莓蛋糕"),
@@ -203,7 +203,7 @@ def test_end_of_session_maintenance_is_uid_scoped_atomic_and_idempotent(tmp_path
         store.record_reply(item.message_id, "知道啦")
     store.finish_session(session_id)
     llm = RecordingMemoryLLM()
-    maintainer = MemoryMaintainer(store, llm, "SyntheticProfile")
+    maintainer = MemoryMaintainer(store, llm, "synthetic-profile")
 
     first_result = maintainer.run(session_id)
     second_result = maintainer.run(session_id)
@@ -211,9 +211,153 @@ def test_end_of_session_maintenance_is_uid_scoped_atomic_and_idempotent(tmp_path
     assert first_result.change_count == 2
     assert second_result.skipped is True
     assert {call[0] for call in llm.calls} == {"bilibili:u1", "bilibili:u2"}
-    assert len(store.existing_memories("SyntheticProfile", "bilibili:u1")) == 1
-    assert len(store.existing_memories("SyntheticProfile", "bilibili:u2")) == 1
+    assert len(store.existing_memories("synthetic-profile", "bilibili:u1")) == 1
+    assert len(store.existing_memories("synthetic-profile", "bilibili:u2")) == 1
     assert store.session(session_id)["state"] == "maintained"
+    store.close()
+
+
+def test_operator_can_create_edit_soft_delete_and_restore_viewer_memory(tmp_path):
+    store = MemoryStore(tmp_path / "memory.sqlite3")
+    session_id = store.start_session("SyntheticProfile", "100")
+    item = message(session_id, "m1", "u1", "测试观众", "我喜欢草莓")
+    store.record_message(item)
+    store.record_reply(item.message_id, "记住啦")
+    store.finish_session(session_id)
+
+    memory_id = store.create_manual_memory(
+        "SyntheticProfile",
+        "bilibili:u1",
+        "preference",
+        "喜欢草莓",
+        4,
+        1.0,
+        operator_locked=True,
+    )
+    viewers = store.viewer_profiles("SyntheticProfile")
+    active = store.viewer_memories("SyntheticProfile", "bilibili:u1")
+
+    assert viewers == [
+        {
+            "owner_id": "bilibili:u1",
+            "nickname": "测试观众",
+            "message_count": 1,
+            "last_seen": viewers[0]["last_seen"],
+            "memory_count": 1,
+        }
+    ]
+    assert active[0]["id"] == memory_id
+    assert active[0]["operator_locked"] == 1
+
+    store.update_manual_memory(
+        "SyntheticProfile",
+        memory_id,
+        "preference",
+        "喜欢草莓蛋糕",
+        5,
+        0.98,
+        operator_locked=False,
+    )
+    updated = store.viewer_memories("SyntheticProfile", "bilibili:u1")[0]
+    assert updated["content"] == "喜欢草莓蛋糕"
+    assert updated["importance"] == 5
+    assert updated["operator_locked"] == 0
+
+    store.set_manual_memory_status("SyntheticProfile", memory_id, "deleted")
+    assert store.viewer_memories("SyntheticProfile", "bilibili:u1") == []
+    deleted = store.viewer_memories(
+        "SyntheticProfile",
+        "bilibili:u1",
+        include_inactive=True,
+    )[0]
+    assert deleted["status"] == "deleted"
+
+    store.set_manual_memory_status("SyntheticProfile", memory_id, "confirmed")
+    restored = store.viewer_memories("SyntheticProfile", "bilibili:u1")[0]
+    assert restored["status"] == "confirmed"
+    assert restored["operator_locked"] == 1
+    actions = [
+        row["action"]
+        for row in store.connection.execute(
+            "SELECT action FROM memory_change_log ORDER BY id"
+        )
+    ]
+    assert actions == [
+        "operator_create",
+        "operator_update",
+        "operator_delete",
+        "operator_restore",
+    ]
+    store.close()
+
+
+def test_operator_locked_memory_cannot_be_changed_by_automatic_maintenance(tmp_path):
+    class DeleteLockedMemoryLLM:
+        def extract(self, owner_id, messages, existing_memories):
+            return {
+                "owner_id": owner_id,
+                "changes": [
+                    {
+                        "action": "delete",
+                        "kind": "boundary",
+                        "content": "删除锁定记忆",
+                        "importance": 5,
+                        "confidence": 0.99,
+                        "ttl_days": None,
+                        "evidence_message_ids": [messages[0]["message_id"]],
+                        "related_memory_ids": [existing_memories[0]["id"]],
+                    }
+                ],
+            }
+
+    store = MemoryStore(tmp_path / "memory.sqlite3")
+    memory_id = store.create_manual_memory(
+        "SyntheticProfile",
+        "bilibili:u1",
+        "boundary",
+        "不要讨论真实住址",
+        5,
+        1.0,
+        operator_locked=True,
+    )
+    session_id = store.start_session("SyntheticProfile", "100")
+    item = message(session_id, "m1", "u1", "测试观众", "普通弹幕")
+    store.record_message(item)
+    store.record_reply(item.message_id, "普通回复")
+    store.finish_session(session_id)
+
+    result = MemoryMaintainer(
+        store,
+        DeleteLockedMemoryLLM(),
+        "SyntheticProfile",
+    ).run(session_id)
+
+    assert result.change_count == 0
+    remaining = store.viewer_memories("SyntheticProfile", "bilibili:u1")
+    assert remaining[0]["id"] == memory_id
+    assert remaining[0]["status"] == "confirmed"
+    assert store.apply_maintenance(
+        "synthetic-direct-apply",
+        session_id,
+        "SyntheticProfile",
+        [
+            {
+                "owner_id": "bilibili:u1",
+                "action": "delete",
+                "kind": "boundary",
+                "content": "绕过维护校验也不能删除",
+                "importance": 5,
+                "confidence": 1.0,
+                "expires_at": None,
+                "evidence_message_ids": ["m1"],
+                "related_memory_ids": [memory_id],
+            }
+        ],
+    ) == 0
+    assert store.viewer_memories(
+        "SyntheticProfile",
+        "bilibili:u1",
+    )[0]["status"] == "confirmed"
     store.close()
 
 
@@ -242,7 +386,7 @@ def test_invalid_evidence_keeps_all_long_term_memory_unmodified(tmp_path):
             }
 
     store = MemoryStore(tmp_path / "memory.sqlite3")
-    session_id = store.start_session("SyntheticProfile", "100")
+    session_id = store.start_session("synthetic-profile", "100")
     item = message(session_id, "m1", "u1", "甲", "普通弹幕")
     store.record_message(item)
     store.record_reply(item.message_id, "普通回复")
@@ -252,11 +396,11 @@ def test_invalid_evidence_keeps_all_long_term_memory_unmodified(tmp_path):
     store.finish_session(session_id)
 
     with pytest.raises(ValueError, match="evidence"):
-        MemoryMaintainer(store, InvalidEvidenceLLM(), "SyntheticProfile").run(session_id)
+        MemoryMaintainer(store, InvalidEvidenceLLM(), "synthetic-profile").run(session_id)
 
-    assert store.existing_memories("SyntheticProfile", "bilibili:u1") == []
-    assert store.existing_memories("SyntheticProfile", "bilibili:u2") == []
-    assert store.latest_maintenance_summary("SyntheticProfile")["state"] == "pending_retry"
+    assert store.existing_memories("synthetic-profile", "bilibili:u1") == []
+    assert store.existing_memories("synthetic-profile", "bilibili:u2") == []
+    assert store.latest_maintenance_summary("synthetic-profile")["state"] == "pending_retry"
     store.close()
 
 
@@ -278,6 +422,7 @@ def test_main_llm_request_uses_one_cached_root_and_uid_scoped_dynamic_tail():
         "viewer_memories": [{"id": 1, "content": "喜欢草莓蛋糕"}],
         "live_state": {},
     }
+    engine.set_semantic_actions_enabled(True)
 
     prefix = engine.prefix_cache_preview(now=1000)
     assert prefix["input"] == [{"role": "system", "content": engine.prefix_content()}]
@@ -305,6 +450,10 @@ def test_main_llm_request_uses_one_cached_root_and_uid_scoped_dynamic_tail():
     assert "h=[[viewer text,your reply],...]" in engine.prefix_content()
     assert "m=[[kind,fact],...]" in engine.prefix_content()
     assert "Identity isolation is local" in engine.prefix_content()
+    assert "<MOTION:motion.intensity>" in engine.prefix_content()
+    assert "ACT and MOTION" in engine.prefix_content()
+    assert "mot_nod_normal" not in engine.prefix_content()
+    assert "head_nod_normal" not in engine.prefix_content()
     assert all(
         field not in dynamic
         for field in (

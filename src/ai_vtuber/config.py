@@ -5,6 +5,11 @@ from pathlib import Path
 import os
 import json
 
+from .viewer_welcome import (
+    DEFAULT_WELCOME_TEMPLATES,
+    parse_welcome_templates_json,
+)
+
 
 def load_env(path: str | Path = ".env") -> None:
     """Load simple KEY=VALUE pairs without overwriting existing env vars."""
@@ -43,6 +48,10 @@ class Settings:
     bilibili_room_id: int = 0
     bilibili_sessdata: str = ""
     bilibili_config_path: Path = Path("data/platforms/bilibili.json")
+    bilibili_welcome_enabled: bool = True
+    bilibili_welcome_batch_seconds: float = 3.0
+    bilibili_welcome_max_per_minute: int = 4
+    bilibili_welcome_templates: tuple[str, ...] = DEFAULT_WELCOME_TEMPLATES
     llm_provider: str = "simulated"
     ark_api_key: str = ""
     ark_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
@@ -103,6 +112,26 @@ class Settings:
             bilibili_room_id=int(os.getenv("BILIBILI_ROOM_ID", "0")),
             bilibili_sessdata=os.getenv("BILIBILI_SESSDATA", ""),
             bilibili_config_path=Path(os.getenv("BILIBILI_CONFIG_PATH", "data/platforms/bilibili.json")),
+            bilibili_welcome_enabled=os.getenv(
+                "BILIBILI_WELCOME_ENABLED", "1",
+            ).strip().lower() not in {"0", "false", "no", "off"},
+            bilibili_welcome_batch_seconds=max(
+                0.2,
+                min(
+                    15.0,
+                    float(os.getenv("BILIBILI_WELCOME_BATCH_SECONDS", "3")),
+                ),
+            ),
+            bilibili_welcome_max_per_minute=max(
+                1,
+                min(
+                    20,
+                    int(os.getenv("BILIBILI_WELCOME_MAX_PER_MINUTE", "4")),
+                ),
+            ),
+            bilibili_welcome_templates=parse_welcome_templates_json(
+                os.getenv("BILIBILI_WELCOME_TEMPLATES_JSON", ""),
+            ),
             llm_provider=os.getenv("LLM_PROVIDER", "simulated"),
             ark_api_key=os.getenv("ARK_API_KEY", ""),
             ark_base_url=os.getenv("ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"),
