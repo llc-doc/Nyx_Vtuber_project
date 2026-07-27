@@ -55,6 +55,7 @@ local-tts = [
     "onnxruntime-gpu>=1.23.2",
 ]
 dev = [
+    "aiohttp>=3.9,<4",
     "build>=1.2,<2",
     "pytest>=8,<9",
     "pytest-cov>=6,<7",

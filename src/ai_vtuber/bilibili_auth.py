@@ -16,9 +16,6 @@ from pathlib import Path
 import tempfile
 from urllib.parse import unquote, urlparse
 
-from yarl import URL
-
-
 NAV_URL = "https://api.bilibili.com/x/web-interface/nav"
 QR_GENERATE_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
 QR_POLL_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
@@ -149,6 +146,8 @@ async def require_authenticated_session(
     max_qr_attempts: int = 3,
 ) -> BilibiliIdentity:
     """Validate the session and block for QR login when it is missing/expired."""
+    from yarl import URL
+
     log = logger or logging.getLogger("ai_vtuber")
     identity = await authenticated_identity(session)
     if identity is not None:
