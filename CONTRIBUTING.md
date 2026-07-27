@@ -21,6 +21,13 @@ python -m build
 python scripts/audit_git_safety.py
 ```
 
+When the operator console changes visually, regenerate the public screenshot
+from the current QML and synthetic fixture:
+
+```powershell
+python tools/render_console_screenshot.py
+```
+
 ## Design rules
 
 - Preserve one-pass streaming. Do not add a non-streaming whole-reply JSON path,

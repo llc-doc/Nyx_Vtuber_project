@@ -520,7 +520,14 @@ class LiveConsoleBackend(QObject):
 
     @Property(str, notify=selectedProfileChanged)
     def memoryDatabasePath(self) -> str:
-        return str(self.selectedProfile.get("memory", ""))
+        value = str(self.selectedProfile.get("memory", ""))
+        if not value:
+            return ""
+        path = Path(value)
+        try:
+            return str(path.resolve().relative_to(ROOT.resolve()))
+        except (OSError, ValueError):
+            return str(path)
 
     @Property(bool, notify=statusChanged)
     def memoryEditingAllowed(self) -> bool:

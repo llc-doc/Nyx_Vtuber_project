@@ -22,8 +22,13 @@ assets.
 py -3.10 -m venv .venv
 .\.venv\Scripts\python -m pip install -e ".[ui,dev]"
 Copy-Item .env.example .env
-.\.venv\Scripts\nyx-live
+.\start_nyx_live.cmd
 ```
+
+The launcher opens the operator console; it does not contact live services.
+Review the selected profile and providers, then click **一键开播** to start
+the worker. The console screenshot in the main README is rendered from the
+current QML with a synthetic public profile.
 
 See the [main README](../README.md), [architecture](architecture.md),
 [configuration reference](configuration.md), and

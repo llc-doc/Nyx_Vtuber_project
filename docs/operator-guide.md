@@ -4,12 +4,35 @@
 
 项目提供基于 **PySide6 + Qt Quick/QML** 的原生直播控制台。界面进程只读取轻量配置；Live2D、LLM 与 TTS 会在点击“一键开播”后才初始化，避免打开控制台时加载大模型。
 
-![Qt Quick 直播控制台](live_console_preview.png)
+| 主控制台 | 动作配置 |
+|---|---|
+| ![Qt Quick 直播控制台](live_console_preview.png) | ![动作配置](action_configuration_preview.png) |
+| 欢迎配置 | 观众记忆管理 |
+| ![欢迎配置](welcome_configuration_preview.png) | ![观众记忆管理](memory_manager_preview.png) |
+| 诊断透视 | API 设置 |
+| ![诊断透视](diagnostics_preview.png) | ![API 设置](api_settings_preview.png) |
+
+截图通过当前 `LiveConsole.qml` 和合成公开角色实际生成，不包含本机模型名、房间号、
+Cookie 或 API Key。维护者可运行
+`python tools/render_console_screenshot.py` 一次重新生成全部六张。
+
+首次安装：
 
 ```powershell
 python -m pip install -e ".[ui]"
-python scripts/run_live_console.py
+Copy-Item .env.example .env
 ```
+
+以后从仓库根目录双击 `start_nyx_live.cmd`，或在终端运行：
+
+```powershell
+.\start_nyx_live.cmd
+```
+
+控制台打开不等于已经开播。确认角色模型显示“已就绪”、所选服务正确且“API 设置”
+没有缺失提示后，点击右上角 **“一键开播”**。按钮会保存当前选择、启动
+`python -m ai_vtuber.runtime` 子进程，并依次初始化所选弹幕、LLM、TTS、VTS 与记忆
+链路；点击“结束直播”会通过本机控制端口安全关闭它们。
 
 控制台支持：
 
@@ -25,16 +48,16 @@ python scripts/run_live_console.py
 
 控制台与直播进程之间仅使用 `127.0.0.1` 上的临时端口通信，不对局域网开放。
 
-本项目是一个面向 VTube Studio 的 AI VTuber 实时原型，当前主链路为：
+当前运行链路为：
 
 ```text
-Bilibili/终端弹幕
+Bilibili / 终端弹幕
     ↓ 过滤、去重、排队
-Doubao 流式 LLM
+Doubao / 模拟流式 LLM
     ↓ 句首动作标记
-阿里云 CosyVoice 双向流式 TTS
+Aliyun CosyVoice / Kokoro / Local CosyVoice / ElevenLabs / 模拟 TTS
     ↓ PCM 音频 + 动作元数据
-本地播放 + VTS 嘴型注入 + 热键动作
+本地播放 + VTube Studio 或模拟控制器
 ```
 
 项目还包含 SQLite 长期记忆、模型级 VTS 动作映射、自然待机动作和本地/服务化 TTS 测试工具。
@@ -52,6 +75,11 @@ src/ai_vtuber/
 ├── audio_player.py     Windows 音频播放与流式播放
 ├── memory.py           UID 场次消息、长期记忆快照、召回与事务提交
 ├── memory_maintenance.py  Doubao 2.0 Mini 场次后记忆整理
+├── runtime.py        可安装的直播工作进程装配入口
+├── live_console.py   Qt Quick 控制台后端与工作进程管理
+├── tts_factory.py    TTS 提供方的显式选择与校验
+├── viewer_welcome.py 进房欢迎语聚合、限流与模板
+├── welcome_audio_cache.py 欢迎语固定片段和动态片段缓存
 ├── pipeline.py         弹幕到语音、动作和记忆的总编排
 ├── singing_input.py    点唱弹幕解析
 ├── singing_catalog.py  音色配置与本地成品曲库查询
@@ -67,8 +95,10 @@ data/
 └── vts_models/README.md          私有 Live2D 配置说明
 
 scripts/
+├── run_live_console.py          nyx-live 的源码检出兼容入口
 ├── run_interactive_live.py       nyx-live-worker 的源码检出兼容入口
 ├── run_memory_maintenance.py     nyx-memory 的源码检出兼容入口
+├── preview_viewer_welcome.py     欢迎语缓存构建与真实链路试看
 ├── batch_synthesize_songs.py     本地歌曲离线批量合成
 ├── run_tts_service.py            本地 CosyVoice 常驻服务
 ├── list_audio_devices.py         查看 Windows 音频设备
@@ -79,6 +109,10 @@ docs/
 ├── design/prompt-cache-memory.md 显式缓存与场次记忆当前实现
 ├── reports/ark-prefix-cache-acceptance-2026-07-25.md 真实缓存验收与费用
 └── guides/lipsync.md             嘴型同步说明
+
+tools/
+├── render_console_screenshot.py  使用合成角色渲染当前控制台截图
+└── acceptance/                   需要显式凭据的人工验收工具
 ```
 
 ## 环境准备

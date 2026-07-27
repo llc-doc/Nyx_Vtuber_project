@@ -14,7 +14,15 @@ Nyx Live 不是把聊天、语音和 Live2D 简单串联的演示脚本。它把
 流中实时解析，TTS 音频块、表情和身体运动绑定到同一句话；角色资产、密钥、记忆库和
 音色不进入公开仓库。
 
-![Nyx Live Qt Quick 直播控制台](docs/live_console_preview.png)
+| 主控制台与一键开播 | 动作配置与自然待机 |
+|---|---|
+| ![Nyx Live Qt Quick 主控制台](docs/live_console_preview.png) | ![动作配置窗口](docs/action_configuration_preview.png) |
+| 开播欢迎配置 | 观众长期记忆管理 |
+| ![开播欢迎配置](docs/welcome_configuration_preview.png) | ![观众记忆管理](docs/memory_manager_preview.png) |
+| 运行诊断与缓存透视 | 本机 API 设置 |
+| ![运行诊断与缓存透视](docs/diagnostics_preview.png) | ![本机 API 设置](docs/api_settings_preview.png) |
+
+> 六张截图均由当前 QML 与合成公开角色实际渲染，不包含本地模型名、房间号或密钥。
 
 ## 为什么它不同
 
@@ -80,7 +88,17 @@ py -3.10 -m venv .venv
 Copy-Item .env.example .env
 ```
 
-打开运营控制台：
+Windows 一键打开运营控制台：
+
+```powershell
+.\start_nyx_live.cmd
+```
+
+启动器依次寻找 `NYX_PYTHON` 指定解释器、项目 `.venv`、名为 `ai_vtuber` 的 Conda
+环境、Python Launcher 和系统 Python。控制台打开后确认角色、LLM、TTS、弹幕来源与
+API 状态，再点击右上角 **“一键开播”**；此时才会连接直播服务和初始化模型。
+
+也可以直接使用安装后的命令：
 
 ```powershell
 .\.venv\Scripts\nyx-live
@@ -105,6 +123,19 @@ Copy-Item .env.example .env
 然后从控制台的“API 设置”填写密钥，并按
 [配置参考](docs/configuration.md) 和 [操作手册](docs/operator-guide.md) 准备私有模型配置。
 
+### 正式一键开播
+
+1. 使用真实 Live2D 时，先启动 VTube Studio、载入目标模型并开启插件 API。
+2. 双击 `start_nyx_live.cmd`；首次使用需先完成上面的环境安装。
+3. 在控制台确认左侧角色显示“模型目录已就绪”，并核对 LLM、TTS、弹幕来源和房间号。
+4. `API 设置` 显示 `✓` 后点击右上角 **“一键开播”**。若 Bilibili 登录缺失或过期，
+   控制台会显示二维码，扫码确认后才建立弹幕连接。
+5. 日志进入 `LIVE` 后才算开播链路就绪；下播使用同一位置的 **“结束直播”**，让缓存、
+   音频、VTS 动作和记忆场次安全收尾。
+
+只想验证安装时，保留 `.env.example` 的 `terminal + simulated` 组合，不需要启动
+VTube Studio 或填写云端密钥。
+
 ## 仓库结构
 
 ```text
@@ -119,7 +150,9 @@ Copy-Item .env.example .env
 ├── examples/                不含真实身份与资产的合成配置
 ├── scripts/                 兼容入口、维护工具和显式诊断工具
 ├── src/ai_vtuber/           可安装的运行包
-└── tests/                   无云凭据、无私有资产的回归测试
+├── tests/                   无云凭据、无私有资产的回归测试
+├── tools/                   验收工具与可复现截图生成器
+└── start_nyx_live.cmd       Windows 一键控制台启动器
 ```
 
 核心运行装配位于 `src/ai_vtuber/runtime.py`，`scripts/run_interactive_live.py` 仅是旧命令的

@@ -24,3 +24,10 @@ Reports are dated evidence snapshots, not current product documentation:
 
 - [Nyx Live 0.5 status](reports/nyx-live-0.5-status.md)
 - [Ark prefix-cache acceptance, 2026-07-25](reports/ark-prefix-cache-acceptance-2026-07-25.md)
+
+## Documentation maintenance
+
+- Run `python tools/render_console_screenshot.py` from the repository root
+  whenever `LiveConsole.qml` changes.
+- Run the Markdown local-link check described in
+  [CONTRIBUTING.md](../CONTRIBUTING.md) before publishing documentation.

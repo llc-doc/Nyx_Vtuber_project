@@ -5,6 +5,8 @@ entry points or explicit operator tools.
 
 ## Runtime compatibility
 
+- `../start_nyx_live.cmd`: Windows one-click console launcher with environment
+  discovery.
 - `run_live_console.py`: source-checkout wrapper for `nyx-live`.
 - `run_interactive_live.py`: source-checkout wrapper for `nyx-live-worker`.
 - `run_tts_service.py`: local CosyVoice service.

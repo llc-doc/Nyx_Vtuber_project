@@ -34,7 +34,7 @@ PRIVATE_NAME_PATTERNS = (
     re.compile(r".*\.(?:key|p12|pfx|pem)$", re.IGNORECASE),
 )
 TEXT_SUFFIXES = {
-    ".cfg", ".ini", ".json", ".md", ".ps1", ".py", ".qml", ".toml",
+    ".cfg", ".cmd", ".ini", ".json", ".md", ".ps1", ".py", ".qml", ".toml",
     ".txt", ".yaml", ".yml",
 }
 SECRET_PATTERNS = (

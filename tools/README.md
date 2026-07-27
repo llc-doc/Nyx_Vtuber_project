@@ -3,6 +3,9 @@
 `tools/` contains manual engineering and acceptance utilities. These files are
 not runtime entry points and never run as part of normal CI.
 
+- `render_console_screenshot.py`: render the current QML console with a
+  synthetic profile and no private identifiers.
+
 ## `acceptance/`
 
 - `verify_doubao_prefix_cache.py`: paid-provider verification for explicit

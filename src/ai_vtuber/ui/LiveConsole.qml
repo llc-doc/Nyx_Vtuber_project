@@ -5,6 +5,7 @@ import QtQuick.Window
 
 ApplicationWindow {
     id: window
+    objectName: "liveConsoleWindow"
     width: 1420
     height: 900
     minimumWidth: 1120
@@ -878,6 +879,7 @@ ApplicationWindow {
 
     ActionTunerWindow {
         id: actionTunerWindow
+        objectName: "actionTunerWindow"
     }
 
     WelcomeSettingsWindow {
@@ -890,6 +892,7 @@ ApplicationWindow {
 
     Popup {
         id: diagnosticsPopup
+        objectName: "diagnosticsPopup"
         property bool showRaw: false
         x: Math.round((window.width - width) / 2)
         y: Math.round((window.height - height) / 2)
@@ -1020,6 +1023,7 @@ ApplicationWindow {
 
     Popup {
         id: apiSettingsPopup
+        objectName: "apiSettingsPopup"
         x: Math.round((window.width - width) / 2)
         y: Math.round((window.height - height) / 2)
         width: 650
