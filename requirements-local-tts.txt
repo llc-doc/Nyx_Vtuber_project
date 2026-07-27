@@ -1,5 +1,2 @@
-kokoro-onnx==0.4.7
-misaki[zh]==0.7.4
-soundfile>=0.14
-sounddevice>=0.5
-onnxruntime-gpu>=1.23.2
+# Compatibility install profile. Canonical dependency metadata lives in pyproject.toml.
+-e .[local-tts]

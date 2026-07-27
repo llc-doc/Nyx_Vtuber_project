@@ -20,8 +20,8 @@ from ai_vtuber.action_registry import (
     PerformanceIntent,
 )
 from ai_vtuber.chat_input import ChatMessage
+from ai_vtuber.llm_engine_core import DoubaoLLMEngine
 from ai_vtuber.pipeline import VtuberPipeline, build_llm_request_inspection
-from ai_vtuber.tts_engine import TTSStreamChunk
 from ai_vtuber.tts_engine import AliyunDashScopeTTSEngine
 
 
@@ -177,6 +177,32 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertEqual(serialized.count("上一句"), 1)
         self.assertEqual(serialized.count("喜欢安静直播"), 1)
         self.assertEqual(serialized.count("请用力点头"), 1)
+
+    def test_director_instruction_request_contains_no_director_identity(self):
+        message = ChatMessage(
+            "观众",
+            "自然地向观众道晚安",
+            platform="local-control",
+            user_id="ephemeral",
+        )
+        payload = DoubaoLLMEngine._dynamic_input(
+            message,
+            {
+                "turn_kind": "performance_instruction",
+                "recent_dialogue": [],
+                "viewer_memories": [],
+            },
+        )
+
+        self.assertEqual(
+            __import__("json").loads(payload),
+            {
+                "k": "performance_instruction",
+                "q": "自然地向观众道晚安",
+            },
+        )
+        self.assertNotIn("导演", payload)
+        self.assertNotIn("director", payload.casefold())
 
     def test_expression_atom_repeat_count_runs_complete_toggle_cycles(self):
         async def exercise():

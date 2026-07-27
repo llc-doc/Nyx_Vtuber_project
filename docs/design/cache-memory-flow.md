@@ -19,9 +19,9 @@ flowchart TB
     CREATE --> ROOT["固定角色前缀根 ID"]
     ROOT --> TURN["每条弹幕 previous_response_id<br/>都指向同一个根"]
     REQUEST --> TURN
-    TURN --> LLM["主回复 LLM 流式生成"]
+    TURN --> LLM["主回复 LLM 流式生成<br/>中文台词 + 可选 ACT 情绪 + MOTION 身体动作"]
     LLM --> SAVE["保存当前 UID 的弹幕与回复"]
-    LLM --> TTS["TTS 与本地动作解析"]
+    LLM --> TTS["TTS 与本地动作解析<br/>同句 ACT + MOTION 先组合再执行"]
     SAVE --> RECEIVE
 
     END["结束直播"] --> DRAIN["停止新弹幕并收尾任务"]

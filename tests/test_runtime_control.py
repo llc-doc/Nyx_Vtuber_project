@@ -34,7 +34,23 @@ class RuntimeAudioGainTests(unittest.TestCase):
 class RuntimeControlServerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.audio = RecordingAudio()
-        self.server = RuntimeControlServer(self.audio, port=0)
+        self.welcome_payload = None
+        self.director_payload = None
+
+        def apply_welcome(payload):
+            self.welcome_payload = payload
+            return {"enabled": payload["enabled"], "templates": payload["templates"]}
+
+        def enqueue_director(mode, text):
+            self.director_payload = (mode, text)
+            return {"mode": mode, "queued": 1}
+
+        self.server = RuntimeControlServer(
+            self.audio,
+            port=0,
+            welcome_settings_callback=apply_welcome,
+            director_command_callback=enqueue_director,
+        )
         self.port = await self.server.start()
 
     async def asyncTearDown(self):
@@ -61,3 +77,41 @@ class RuntimeControlServerTests(unittest.IsolatedAsyncioTestCase):
         response = await self.command({"command": "set_tts_volume", "value": 1.2})
         self.assertFalse(response["ok"])
         self.assertIn("between 0 and 1", response["error"])
+
+    async def test_updates_welcome_settings_while_live(self):
+        response = await self.command(
+            {
+                "command": "set_welcome_settings",
+                "enabled": True,
+                "batch_seconds": 2,
+                "max_per_minute": 6,
+                "templates": ["欢迎{name}"],
+            }
+        )
+        self.assertTrue(response["ok"])
+        self.assertEqual(self.welcome_payload["batch_seconds"], 2)
+        self.assertEqual(response["welcome"]["templates"], ["欢迎{name}"])
+
+    async def test_enqueues_validated_director_command(self):
+        response = await self.command(
+            {
+                "command": "director_command",
+                "mode": "instruction",
+                "text": "  自然地向观众道晚安  ",
+            }
+        )
+        self.assertTrue(response["ok"])
+        self.assertEqual(self.director_payload, ("instruction", "自然地向观众道晚安"))
+        self.assertEqual(response["director"]["queued"], 1)
+
+    async def test_rejects_invalid_director_command_before_callback(self):
+        response = await self.command(
+            {
+                "command": "director_command",
+                "mode": "unknown",
+                "text": "test",
+            }
+        )
+        self.assertFalse(response["ok"])
+        self.assertIn("director mode", response["error"])
+        self.assertIsNone(self.director_payload)

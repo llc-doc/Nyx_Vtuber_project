@@ -1,0 +1,36 @@
+name: Feature request
+description: Propose a focused, privacy-safe improvement.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What user or developer problem should be solved?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the smallest useful behavior and its boundaries.
+    validations:
+      required: true
+  - type: textarea
+    id: streaming
+    attributes:
+      label: Streaming and privacy impact
+      description: Explain any effect on latency, extra model calls, credentials, or private assets.
+    validations:
+      required: true
+  - type: checkboxes
+    id: principles
+    attributes:
+      label: Project principles
+      options:
+        - label: The proposal preserves one-pass streaming or clearly explains why it cannot.
+          required: true
+        - label: The proposal does not require publishing private character or viewer data.
+          required: true

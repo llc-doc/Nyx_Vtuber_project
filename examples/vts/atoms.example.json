@@ -1,0 +1,27 @@
+{
+  "atoms": [
+    {
+      "id": "example_smile",
+      "display_name": "Example smile",
+      "type": "expression_hotkey",
+      "executor": "hotkey",
+      "channel": "face",
+      "mode": "oneshot",
+      "action_id": "smile",
+      "default_hold_seconds": 1.0,
+      "priority": 40,
+      "cooldown_seconds": 1.0
+    },
+    {
+      "id": "example_nod",
+      "display_name": "Example nod",
+      "type": "parameter_curve",
+      "executor": "curve",
+      "channel": "head_motion",
+      "mode": "oneshot",
+      "curve_id": "example_nod_curve",
+      "priority": 50,
+      "cooldown_seconds": 0.5
+    }
+  ]
+}

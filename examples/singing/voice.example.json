@@ -1,0 +1,41 @@
+{
+  "voice_id": "example_voice",
+  "display_name": "示例音色",
+  "aliases": [
+    "example"
+  ],
+  "model_path": "<private-ddsp-model>",
+  "allowed_live_use": false,
+  "library_directory": "example_voice",
+  "ddsp": {
+    "device": null,
+    "speaker_id": 0,
+    "speaker_mix": null,
+    "pitch_semitones": 0.0,
+    "formant_shift_semitones": 0.0,
+    "vocal_register_shift_semitones": 0.0,
+    "pitch_extractor": "rmvpe",
+    "f0_min_hz": 50.0,
+    "f0_max_hz": 1100.0,
+    "response_threshold_db": -60.0,
+    "infer_steps": "auto",
+    "sampler": -1,
+    "t_start": "auto"
+  },
+  "_参数说明": {
+    "model_path": "本机私有 DDSP 模型路径，不应提交真实文件。",
+    "device": "推理设备；空值表示由工具自动选择。",
+    "speaker_id": "单说话人模型通常使用零号说话人。",
+    "speaker_mix": "多说话人权重；单说话人保持空值。",
+    "pitch_semitones": "整体音高的半音偏移。",
+    "formant_shift_semitones": "共振峰的半音偏移。",
+    "vocal_register_shift_semitones": "声区的半音偏移。",
+    "pitch_extractor": "基频提取器名称。",
+    "f0_min_hz": "允许提取的最低基频。",
+    "f0_max_hz": "允许提取的最高基频。",
+    "response_threshold_db": "低于此分贝值的片段按静音处理。",
+    "infer_steps": "扩散推理步数或自动模式。",
+    "sampler": "采样器编号；负一表示自动。",
+    "t_start": "浅扩散起点或自动模式。"
+  }
+}

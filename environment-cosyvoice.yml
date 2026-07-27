@@ -1,0 +1,9 @@
+name: nyx-live-cosyvoice
+channels:
+  - defaults
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - -e .[ui,vts,bilibili,audio]
+      - -r requirements-cosyvoice.txt

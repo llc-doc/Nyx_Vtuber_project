@@ -7,12 +7,14 @@ import os
 from datetime import datetime
 from pathlib import Path
 import socket
+import sqlite3
 import sys
 import tempfile
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import (
@@ -30,8 +32,14 @@ from PySide6.QtQml import QQmlApplicationEngine
 
 from .memory import MemoryStore
 from .action_tuner import ActionTunerBackend
+from .paths import get_project_root
+from .viewer_welcome import (
+    normalize_welcome_templates,
+    parse_welcome_templates_json,
+    serialize_welcome_templates,
+)
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_project_root()
 MODEL_SETTINGS_DIR = ROOT / "data" / "vts_models"
 ENV_PATH = ROOT / ".env"
 API_SETTING_KEYS = {
@@ -104,6 +112,9 @@ def _missing_api_credentials(env: dict[str, str]) -> list[str]:
     if env.get("TTS_PROVIDER", "simulated").strip().lower() == "aliyun_dashscope":
         if not env.get("DASHSCOPE_API_KEY", "").strip():
             missing.append("阿里云 DashScope API Key")
+    if env.get("TTS_PROVIDER", "simulated").strip().lower() == "elevenlabs":
+        if not env.get("ELEVENLABS_API_KEY", "").strip():
+            missing.append("ElevenLabs API Key（在 .env 中配置）")
     memory_enabled = env.get("MEMORY_AUTO_MAINTAIN", "1").strip().lower() not in {
         "0", "false", "no",
     }
@@ -209,8 +220,11 @@ class LiveConsoleBackend(QObject):
     configurationChanged = Signal()
     memoryChanged = Signal()
     diagnosticsChanged = Signal()
+    memoryManagerChanged = Signal()
     bilibiliLoginChanged = Signal()
+    welcomePreviewChanged = Signal()
     apiSettingsRequested = Signal()
+    directorCommandAccepted = Signal()
     logLine = Signal(str)
     toast = Signal(str, str)
 
@@ -240,13 +254,31 @@ class LiveConsoleBackend(QObject):
         self._maintenance_process.stateChanged.connect(
             lambda _state: self.statusChanged.emit()
         )
+        self._welcome_process = QProcess(self)
+        self._welcome_process.setProcessChannelMode(QProcess.MergedChannels)
+        self._welcome_process.readyReadStandardOutput.connect(
+            self._read_welcome_process_output,
+        )
+        self._welcome_process.finished.connect(self._welcome_process_finished)
+        self._welcome_process.stateChanged.connect(
+            lambda _state: self.welcomePreviewChanged.emit()
+        )
         self._control_port = 0
         self._active_prefix_cache_id = ""
         self._process_output_buffer = ""
         self._maintenance_output_buffer = ""
+        self._welcome_output_buffer = ""
+        self._welcome_preview_status = "保存配置后生成本地语音"
+        self._queued_welcome_preview: tuple[str, bool] | None = None
+        self._queued_welcome_rebuild = False
         self._bilibili_login_qr = ""
         self._memory_configuration_error = ""
         self._memory_summary: dict[str, Any] = {}
+        self._memory_viewers: list[dict[str, Any]] = []
+        self._viewer_memories: list[dict[str, Any]] = []
+        self._selected_memory_owner = ""
+        self._memory_search = ""
+        self._memory_include_inactive = False
         self._diagnostics: dict[str, Any] = {}
         self._tts_volume = float(self._env.get("TTS_OUTPUT_VOLUME", "1"))
         self._song_volume = float(self._env.get("SONG_OUTPUT_VOLUME", "1"))
@@ -320,7 +352,7 @@ class LiveConsoleBackend(QObject):
 
     @Property(str, notify=configurationChanged)
     def ttsProvider(self) -> str:
-        return self._env.get("TTS_PROVIDER", "aliyun_dashscope")
+        return self._env.get("TTS_PROVIDER", "simulated")
 
     @Property(str, notify=configurationChanged)
     def ttsModel(self) -> str:
@@ -331,15 +363,21 @@ class LiveConsoleBackend(QObject):
             return self._env.get("LOCAL_TTS_MODEL_FILE", "kokoro-v1.1-zh.onnx")
         if provider == "cosyvoice":
             return self._env.get("COSYVOICE_MODEL_DIR", "pretrained_models/Fun-CosyVoice3-0.5B")
+        if provider == "elevenlabs":
+            return self._env.get("ELEVENLABS_MODEL_ID", "eleven_multilingual_v2")
+        if provider == "simulated":
+            return "built-in tone"
         return f"{self._env.get('TTS_SERVICE_HOST', '127.0.0.1')}:{self._env.get('TTS_SERVICE_PORT', '8765')}"
 
     @Property(str, notify=configurationChanged)
     def ttsVoice(self) -> str:
-        return (
-            self._env.get("ALIYUN_COSYVOICE_VOICE", "longfeifei_v3")
-            if self.ttsProvider == "aliyun_dashscope"
-            else self._env.get("LOCAL_TTS_VOICE", "zf_001")
-        )
+        if self.ttsProvider == "aliyun_dashscope":
+            return self._env.get("ALIYUN_COSYVOICE_VOICE", "longfeifei_v3")
+        if self.ttsProvider == "kokoro":
+            return self._env.get("LOCAL_TTS_VOICE", "zf_001")
+        if self.ttsProvider == "elevenlabs":
+            return self._env.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")
+        return ""
 
     @Property(str, notify=configurationChanged)
     def chatProvider(self) -> str:
@@ -348,6 +386,44 @@ class LiveConsoleBackend(QObject):
     @Property(str, notify=configurationChanged)
     def roomId(self) -> str:
         return self._env.get("BILIBILI_ROOM_ID", "")
+
+    @Property(bool, notify=configurationChanged)
+    def welcomeEnabled(self) -> bool:
+        return self._env.get(
+            "BILIBILI_WELCOME_ENABLED", "1",
+        ).strip().lower() not in {"0", "false", "no", "off"}
+
+    @Property(float, notify=configurationChanged)
+    def welcomeBatchSeconds(self) -> float:
+        try:
+            value = float(self._env.get("BILIBILI_WELCOME_BATCH_SECONDS", "3"))
+        except ValueError:
+            value = 3.0
+        return max(0.2, min(15.0, value))
+
+    @Property(int, notify=configurationChanged)
+    def welcomeMaxPerMinute(self) -> int:
+        try:
+            value = int(self._env.get("BILIBILI_WELCOME_MAX_PER_MINUTE", "4"))
+        except ValueError:
+            value = 4
+        return max(1, min(20, value))
+
+    @Property("QVariantList", notify=configurationChanged)
+    def welcomeTemplates(self) -> list[str]:
+        return list(
+            parse_welcome_templates_json(
+                self._env.get("BILIBILI_WELCOME_TEMPLATES_JSON", ""),
+            )
+        )
+
+    @Property(bool, notify=welcomePreviewChanged)
+    def welcomePreviewBusy(self) -> bool:
+        return self._welcome_process.state() != QProcess.NotRunning
+
+    @Property(str, notify=welcomePreviewChanged)
+    def welcomePreviewStatus(self) -> str:
+        return self._welcome_preview_status
 
     @Property(int, notify=configurationChanged)
     def recentDialogueTurns(self) -> int:
@@ -418,6 +494,44 @@ class LiveConsoleBackend(QObject):
         if state in {"failed", "pending_retry"}:
             return "上次整理未完成，可手动重试"
         return "尚无场次后整理记录"
+
+    @Property("QVariantList", notify=memoryManagerChanged)
+    def memoryViewers(self) -> list[dict[str, Any]]:
+        return self._memory_viewers
+
+    @Property("QVariantList", notify=memoryManagerChanged)
+    def viewerMemories(self) -> list[dict[str, Any]]:
+        return self._viewer_memories
+
+    @Property(str, notify=memoryManagerChanged)
+    def selectedMemoryOwner(self) -> str:
+        return self._selected_memory_owner
+
+    @Property("QVariantMap", notify=memoryManagerChanged)
+    def selectedMemoryViewer(self) -> dict[str, Any]:
+        return next(
+            (
+                item
+                for item in self._memory_viewers
+                if item.get("owner_id") == self._selected_memory_owner
+            ),
+            {},
+        )
+
+    @Property(str, notify=selectedProfileChanged)
+    def memoryDatabasePath(self) -> str:
+        value = str(self.selectedProfile.get("memory", ""))
+        if not value:
+            return ""
+        path = Path(value)
+        try:
+            return str(path.resolve().relative_to(ROOT.resolve()))
+        except (OSError, ValueError):
+            return str(path)
+
+    @Property(bool, notify=statusChanged)
+    def memoryEditingAllowed(self) -> bool:
+        return self.canStartLive
 
     @Property(float, notify=configurationChanged)
     def ttsVolume(self) -> float:
@@ -768,6 +882,166 @@ class LiveConsoleBackend(QObject):
     def refreshDiagnostics(self) -> None:
         self._refresh_diagnostics()
 
+    def _refresh_memory_manager(
+        self,
+        search: str | None = None,
+        include_inactive: bool | None = None,
+    ) -> None:
+        if search is not None:
+            self._memory_search = str(search).strip()
+        if include_inactive is not None:
+            self._memory_include_inactive = bool(include_inactive)
+        profile = self.selectedProfile
+        if not profile:
+            self._memory_viewers = []
+            self._viewer_memories = []
+            self._selected_memory_owner = ""
+            self.memoryManagerChanged.emit()
+            return
+        store = MemoryStore(profile["memory"])
+        try:
+            viewers = store.viewer_profiles(
+                str(profile["name"]),
+                self._memory_search,
+            )
+            owners = {str(item["owner_id"]) for item in viewers}
+            if self._selected_memory_owner not in owners:
+                self._selected_memory_owner = (
+                    str(viewers[0]["owner_id"]) if viewers else ""
+                )
+            memories = (
+                store.viewer_memories(
+                    str(profile["name"]),
+                    self._selected_memory_owner,
+                    include_inactive=self._memory_include_inactive,
+                )
+                if self._selected_memory_owner
+                else []
+            )
+        finally:
+            store.close()
+        self._memory_viewers = viewers
+        self._viewer_memories = memories
+        self.memoryManagerChanged.emit()
+
+    @Slot(str, bool)
+    def refreshMemoryManager(self, search: str, include_inactive: bool) -> None:
+        try:
+            self._refresh_memory_manager(search, include_inactive)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self.toast.emit(f"读取观众记忆失败：{exc}", "error")
+
+    @Slot(str)
+    def selectMemoryViewer(self, owner_id: str) -> None:
+        owner_id = str(owner_id or "").strip()
+        if not any(
+            str(item.get("owner_id", "")) == owner_id
+            for item in self._memory_viewers
+        ):
+            return
+        self._selected_memory_owner = owner_id
+        try:
+            self._refresh_memory_manager()
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self.toast.emit(f"读取观众记忆失败：{exc}", "error")
+
+    @Slot(int, str, str, int, float, bool, result=bool)
+    def saveViewerMemory(
+        self,
+        memory_id: int,
+        kind: str,
+        content: str,
+        importance: int,
+        confidence: float,
+        operator_locked: bool,
+    ) -> bool:
+        if not self.memoryEditingAllowed:
+            self.toast.emit("直播或记忆整理期间仅可查看，不能修改", "warning")
+            return False
+        profile = self.selectedProfile
+        owner_id = self._selected_memory_owner
+        if not profile or not owner_id:
+            self.toast.emit("请先选择一个观众画像", "warning")
+            return False
+        store = MemoryStore(profile["memory"])
+        try:
+            if int(memory_id) > 0:
+                store.update_manual_memory(
+                    str(profile["name"]),
+                    int(memory_id),
+                    kind,
+                    content,
+                    importance,
+                    confidence,
+                    operator_locked,
+                )
+                action = "已更新"
+            else:
+                store.create_manual_memory(
+                    str(profile["name"]),
+                    owner_id,
+                    kind,
+                    content,
+                    importance,
+                    confidence,
+                    operator_locked,
+                )
+                action = "已新增"
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self.toast.emit(f"保存记忆失败：{exc}", "error")
+            return False
+        finally:
+            store.close()
+        self._refresh_memory_manager()
+        self._refresh_diagnostics("operator_memory_edit")
+        self.toast.emit(f"{action}观众记忆", "success")
+        return True
+
+    @Slot(int, result=bool)
+    def deleteViewerMemory(self, memory_id: int) -> bool:
+        return self._set_viewer_memory_status(
+            memory_id,
+            "deleted",
+            "记忆已删除；可在“显示历史状态”中恢复",
+        )
+
+    @Slot(int, result=bool)
+    def restoreViewerMemory(self, memory_id: int) -> bool:
+        return self._set_viewer_memory_status(
+            memory_id,
+            "confirmed",
+            "记忆已恢复并锁定",
+        )
+
+    def _set_viewer_memory_status(
+        self,
+        memory_id: int,
+        status: str,
+        success_message: str,
+    ) -> bool:
+        if not self.memoryEditingAllowed:
+            self.toast.emit("直播或记忆整理期间仅可查看，不能修改", "warning")
+            return False
+        profile = self.selectedProfile
+        if not profile:
+            return False
+        store = MemoryStore(profile["memory"])
+        try:
+            store.set_manual_memory_status(
+                str(profile["name"]),
+                int(memory_id),
+                status,
+            )
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self.toast.emit(f"修改记忆状态失败：{exc}", "error")
+            return False
+        finally:
+            store.close()
+        self._refresh_memory_manager()
+        self._refresh_diagnostics("operator_memory_edit")
+        self.toast.emit(success_message, "success")
+        return True
+
     @Slot(str)
     def setUiTheme(self, theme: str) -> None:
         normalized = theme.strip().lower()
@@ -787,6 +1061,8 @@ class LiveConsoleBackend(QObject):
             self.selectedProfileChanged.emit()
             self._refresh_memory_summary()
             self._refresh_diagnostics("profile_selected")
+            self._selected_memory_owner = ""
+            self._refresh_memory_manager()
 
     @Slot(str, str)
     def setLlm(self, provider: str, model: str) -> None:
@@ -806,6 +1082,9 @@ class LiveConsoleBackend(QObject):
             self._env["LOCAL_TTS_VOICE"] = voice.strip()
         elif provider == "cosyvoice":
             self._env["COSYVOICE_MODEL_DIR"] = model.strip()
+        elif provider == "elevenlabs":
+            self._env["ELEVENLABS_MODEL_ID"] = model.strip()
+            self._env["ELEVENLABS_VOICE_ID"] = voice.strip()
         self.configurationChanged.emit()
 
     @Slot(str, str)
@@ -813,6 +1092,211 @@ class LiveConsoleBackend(QObject):
         self._env["CHAT_INPUT_PROVIDER"] = provider.strip()
         self._env["BILIBILI_ROOM_ID"] = room_id.strip()
         self.configurationChanged.emit()
+
+    @Slot(
+        bool, float, int, str, str, str, str, str,
+        result=bool,
+    )
+    def saveWelcomeSettings(
+        self,
+        enabled: bool,
+        batch_seconds: float,
+        max_per_minute: int,
+        template_1: str,
+        template_2: str,
+        template_3: str,
+        template_4: str,
+        template_5: str,
+    ) -> bool:
+        try:
+            templates = normalize_welcome_templates(
+                (template_1, template_2, template_3, template_4, template_5),
+            )
+            batch = max(0.2, min(15.0, float(batch_seconds)))
+            maximum = max(1, min(20, int(max_per_minute)))
+        except (TypeError, ValueError) as exc:
+            self.toast.emit(f"欢迎配置无效：{exc}", "error")
+            return False
+        self._env["BILIBILI_WELCOME_ENABLED"] = "1" if enabled else "0"
+        self._env["BILIBILI_WELCOME_BATCH_SECONDS"] = f"{batch:.1f}"
+        self._env["BILIBILI_WELCOME_MAX_PER_MINUTE"] = str(maximum)
+        self._env["BILIBILI_WELCOME_TEMPLATES_JSON"] = (
+            serialize_welcome_templates(templates)
+        )
+        try:
+            _write_env_values(
+                ENV_PATH,
+                {
+                    key: self._env[key]
+                    for key in (
+                        "BILIBILI_WELCOME_ENABLED",
+                        "BILIBILI_WELCOME_BATCH_SECONDS",
+                        "BILIBILI_WELCOME_MAX_PER_MINUTE",
+                        "BILIBILI_WELCOME_TEMPLATES_JSON",
+                    )
+                },
+            )
+        except (OSError, ValueError) as exc:
+            self.toast.emit(f"欢迎配置保存失败：{exc}", "error")
+            return False
+        self.configurationChanged.emit()
+        if self.isLive:
+            self._send_control(
+                {
+                    "command": "set_welcome_settings",
+                    "enabled": bool(enabled),
+                    "batch_seconds": batch,
+                    "max_per_minute": maximum,
+                    "templates": list(templates),
+                }
+            )
+            self._welcome_preview_status = (
+                "直播端正在更新本地语音缓存…"
+                if enabled
+                else "进房欢迎已关闭"
+            )
+            self.welcomePreviewChanged.emit()
+            self.toast.emit(
+                "欢迎配置已保存，直播端正在更新缓存"
+                if enabled
+                else "进房欢迎已关闭",
+                "success",
+            )
+        else:
+            if enabled:
+                if not self._start_welcome_helper(build_only=True):
+                    self._queued_welcome_rebuild = True
+                    self._welcome_preview_status = "当前任务结束后重新生成缓存…"
+                    self.welcomePreviewChanged.emit()
+                self.toast.emit("欢迎配置已保存，正在生成本地语音", "success")
+            else:
+                self._welcome_preview_status = "进房欢迎已关闭"
+                self.welcomePreviewChanged.emit()
+                self.toast.emit("进房欢迎已关闭", "success")
+        return True
+
+    def _start_welcome_helper(
+        self,
+        *,
+        build_only: bool,
+        name: str = "",
+        returning: bool = False,
+    ) -> bool:
+        if self._welcome_process.state() != QProcess.NotRunning:
+            return False
+        process_env = QProcessEnvironment.systemEnvironment()
+        for key, value in self._env.items():
+            process_env.insert(key, value)
+        process_env.insert("PYTHONIOENCODING", "utf-8")
+        self._welcome_process.setProcessEnvironment(process_env)
+        self._welcome_process.setWorkingDirectory(str(ROOT))
+        arguments = [
+            "-u",
+            str(ROOT / "scripts" / "preview_viewer_welcome.py"),
+        ]
+        if build_only:
+            arguments.append("--build-only")
+            self._welcome_preview_status = "正在生成固定台词语音…"
+        else:
+            arguments.extend(["--name", name.strip() or "测试观众"])
+            if returning:
+                arguments.append("--returning")
+            self._welcome_preview_status = "正在合成占位内容并连接 VTS…"
+        self._welcome_output_buffer = ""
+        self.welcomePreviewChanged.emit()
+        self._welcome_process.start(sys.executable, arguments)
+        return True
+
+    @Slot(str, bool)
+    def previewWelcome(self, name: str, returning: bool) -> None:
+        if self.isLive:
+            self.toast.emit("欢迎语试看仅在未开播时可用", "warning")
+            return
+        sample_name = name.strip() or "测试观众"
+        if self.welcomePreviewBusy:
+            self._queued_welcome_preview = (sample_name, bool(returning))
+            self._welcome_preview_status = "缓存生成后将自动试看…"
+            self.welcomePreviewChanged.emit()
+            return
+        self._start_welcome_helper(
+            build_only=False,
+            name=sample_name,
+            returning=bool(returning),
+        )
+
+    def _read_welcome_process_output(self) -> None:
+        chunk = bytes(self._welcome_process.readAllStandardOutput()).decode(
+            "utf-8",
+            errors="replace",
+        )
+        text = self._welcome_output_buffer + chunk
+        lines = text.split("\n")
+        self._welcome_output_buffer = lines.pop()
+        for raw in lines:
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("WELCOME_CACHE_RESULT "):
+                payload_text = line.split(" ", 1)[1]
+                try:
+                    payload = json.loads(payload_text)
+                except json.JSONDecodeError:
+                    payload = {"ok": False, "error": "无效的缓存结果"}
+                if payload.get("ok"):
+                    self._welcome_preview_status = (
+                        f"本地语音已就绪 · 新生成 {payload.get('generated', 0)} 段"
+                    )
+                else:
+                    self._welcome_preview_status = (
+                        f"缓存生成失败 · {payload.get('error', '未知错误')}"
+                    )
+            elif line.startswith("WELCOME_PREVIEW_RESULT "):
+                payload_text = line.split(" ", 1)[1]
+                try:
+                    payload = json.loads(payload_text)
+                except json.JSONDecodeError:
+                    payload = {"ok": False, "error": "无效的试看结果"}
+                if payload.get("ok"):
+                    self._welcome_preview_status = (
+                        f"试看完成 · {payload.get('text', '')}"
+                    )
+                else:
+                    self._welcome_preview_status = (
+                        f"试看失败 · {payload.get('error', '未知错误')}"
+                    )
+            self.welcomePreviewChanged.emit()
+
+    def _welcome_process_finished(
+        self,
+        exit_code: int,
+        _exit_status: QProcess.ExitStatus,
+    ) -> None:
+        if self._welcome_output_buffer.strip():
+            leftover = self._welcome_output_buffer.strip()
+            self._welcome_output_buffer = ""
+            if not leftover.startswith(("WELCOME_CACHE_RESULT ", "WELCOME_PREVIEW_RESULT ")):
+                self.logLine.emit(f"WELCOME_PREVIEW {leftover}")
+        if exit_code != 0 and "失败" not in self._welcome_preview_status:
+            self._welcome_preview_status = f"欢迎语任务失败 · exit={exit_code}"
+        self.welcomePreviewChanged.emit()
+        queued = self._queued_welcome_preview
+        if self._queued_welcome_rebuild:
+            self._queued_welcome_rebuild = False
+            QTimer.singleShot(
+                0,
+                lambda: self._start_welcome_helper(build_only=True),
+            )
+            return
+        self._queued_welcome_preview = None
+        if queued is not None and exit_code == 0:
+            QTimer.singleShot(
+                0,
+                lambda: self._start_welcome_helper(
+                    build_only=False,
+                    name=queued[0],
+                    returning=queued[1],
+                ),
+            )
 
     @Slot(int)
     def setRecentDialogueTurns(self, turns: int) -> None:
@@ -881,6 +1365,10 @@ class LiveConsoleBackend(QObject):
             "COSYVOICE_MODEL_DIR",
             "CHAT_INPUT_PROVIDER",
             "BILIBILI_ROOM_ID",
+            "BILIBILI_WELCOME_ENABLED",
+            "BILIBILI_WELCOME_BATCH_SECONDS",
+            "BILIBILI_WELCOME_MAX_PER_MINUTE",
+            "BILIBILI_WELCOME_TEMPLATES_JSON",
             "TTS_OUTPUT_VOLUME",
             "SONG_OUTPUT_VOLUME",
             "MEMORY_LLM_MODEL",
@@ -983,7 +1471,7 @@ class LiveConsoleBackend(QObject):
         self.logLine.emit("— 新直播会话 —")
         self._process.start(
             sys.executable,
-            ["-u", str(ROOT / "scripts" / "run_interactive_live.py")],
+            ["-u", "-m", "ai_vtuber.runtime"],
         )
 
     @Slot()
@@ -993,6 +1481,39 @@ class LiveConsoleBackend(QObject):
         self._set_status("stopping", "正在安全结束直播链路…")
         self._send_control({"command": "shutdown"})
         QTimer.singleShot(15000, self._force_stop_if_needed)
+
+    @Slot(str, str, result=bool)
+    def sendDirectorCommand(self, mode: str, text: str) -> bool:
+        mode = str(mode or "").strip().casefold()
+        text = str(text or "").strip()
+        if self._status != "live" or not self._control_port:
+            self.toast.emit("直播链路就绪后才能发送导演指令", "warning")
+            return False
+        if mode not in {"repeat", "dialogue", "instruction"}:
+            self.toast.emit("未知的导演模式", "error")
+            return False
+        if not text:
+            self.toast.emit("请输入导演内容", "warning")
+            return False
+        if len(text) > 500:
+            self.toast.emit("导演内容最多 500 个字符", "warning")
+            return False
+        labels = {
+            "repeat": "复述",
+            "dialogue": "对话",
+            "instruction": "提示",
+        }
+        self._send_control(
+            {
+                "command": "director_command",
+                "mode": mode,
+                "text": text,
+            },
+            success_message=f"导演{labels[mode]}已加入队列",
+            error_prefix="导演指令发送失败",
+            success_callback=self.directorCommandAccepted.emit,
+        )
+        return True
 
     def _force_stop_if_needed(self) -> None:
         if self._status == "stopping" and self._process.state() != QProcess.NotRunning:
@@ -1032,7 +1553,8 @@ class LiveConsoleBackend(QObject):
             sys.executable,
             [
                 "-u",
-                str(ROOT / "scripts" / "run_memory_maintenance.py"),
+                "-m",
+                "ai_vtuber.memory_cli",
                 "--database",
                 str(profile["memory"]),
                 "--profile",
@@ -1040,18 +1562,38 @@ class LiveConsoleBackend(QObject):
             ],
         )
 
-    def _send_control(self, payload: dict[str, Any]) -> None:
+    def _send_control(
+        self,
+        payload: dict[str, Any],
+        success_message: str = "",
+        error_prefix: str = "",
+        success_callback: Callable[[], None] | None = None,
+    ) -> None:
         port = self._control_port
         if not port:
+            if error_prefix:
+                self.toast.emit(f"{error_prefix}：控制通道未连接", "error")
             return
 
         def send() -> None:
             try:
                 with socket.create_connection(("127.0.0.1", port), timeout=0.4) as conn:
                     conn.sendall(json.dumps(payload).encode("utf-8") + b"\n")
-                    conn.recv(1024)
-            except OSError:
-                pass
+                    response = json.loads(conn.recv(4096).decode("utf-8"))
+                if not response.get("ok", False):
+                    if error_prefix:
+                        self.toast.emit(
+                            f"{error_prefix}：{response.get('error', '运行端拒绝请求')}",
+                            "error",
+                        )
+                    return
+                if success_message:
+                    self.toast.emit(success_message, "success")
+                if success_callback is not None:
+                    success_callback()
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                if error_prefix:
+                    self.toast.emit(f"{error_prefix}：{exc}", "error")
 
         threading.Thread(target=send, name="ui-runtime-control", daemon=True).start()
 
@@ -1060,6 +1602,19 @@ class LiveConsoleBackend(QObject):
             return
         self._send_control({"command": "set_tts_volume", "value": self._pending_tts_volume})
         self._send_control({"command": "set_song_volume", "value": self._pending_song_volume})
+
+    def _flush_runtime_welcome_settings(self) -> None:
+        if not self.isLive:
+            return
+        self._send_control(
+            {
+                "command": "set_welcome_settings",
+                "enabled": self.welcomeEnabled,
+                "batch_seconds": self.welcomeBatchSeconds,
+                "max_per_minute": self.welcomeMaxPerMinute,
+                "templates": self.welcomeTemplates,
+            }
+        )
 
     def _set_bilibili_login_qr(self, path: str) -> None:
         normalized = str(Path(path).resolve()) if path else ""
@@ -1173,6 +1728,11 @@ class LiveConsoleBackend(QObject):
                 self.toast.emit("Bilibili 登录成功", "success")
             elif "UI control ready" in line:
                 self._set_status("warming", "控制通道已连接，正在预热 TTS…")
+                self._flush_runtime_volumes()
+                self._flush_runtime_welcome_settings()
+            elif "WELCOME_CACHE ready" in line:
+                self._welcome_preview_status = "直播端本地语音缓存已就绪"
+                self.welcomePreviewChanged.emit()
             elif "TTS ready" in line:
                 self._set_status("connecting", "语音已就绪，正在连接 VTube Studio…")
             elif "VTS connected and authenticated" in line:

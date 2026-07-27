@@ -1,0 +1,32 @@
+{
+  "model_name": "ExampleModel",
+  "memory_db": "data/memory_example.sqlite3",
+  "character_prompt": "<replace locally; never publish a private character prompt>",
+  "hotkeys": {
+    "smile": "Example Smile Hotkey"
+  },
+  "action_registry": {
+    "atoms_file": "atoms.example.json",
+    "macros_file": "macros.example.json",
+    "curves_file": "curves.example.json",
+    "composition_file": "composition.example.json",
+    "expression_tuning_file": "expression-tuning.example.json",
+    "acceptance_file": "acceptance.example.json",
+    "require_verified": true
+  },
+  "idle_performance": {
+    "enabled": true,
+    "expressions": [
+      {
+        "atom": "example_smile",
+        "weight": 1.0
+      }
+    ],
+    "motions": [
+      {
+        "atom": "example_nod",
+        "weight": 1.0
+      }
+    ]
+  }
+}

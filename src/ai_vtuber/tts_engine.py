@@ -10,10 +10,8 @@ import urllib.request
 import wave
 import os
 import re
-import struct
 import logging
 import queue
-import threading
 import time
 from dataclasses import dataclass
 from typing import AsyncIterator
@@ -28,6 +26,10 @@ class TTSStreamChunk:
 
 
 class TTSEngine(ABC):
+    async def warmup(self) -> None:
+        """Prepare optional provider resources before the first live turn."""
+        return None
+
     def set_style(self, style: str = "") -> None:
         """Set optional per-turn delivery guidance before synthesis."""
         return None
@@ -439,9 +441,16 @@ class SimulatedTTSEngine(TTSEngine):
 class ElevenLabsTTSEngine(TTSEngine):
     """ElevenLabs streaming HTTP adapter; keeps audio output file-based."""
 
-    def __init__(self, api_key: str, voice_id: str, model_id: str = "eleven_multilingual_v2",
-                 stability: float = 0.45, similarity_boost: float = 0.85,
-                 style: float = 0.15, speed: float = 1.0):
+    def __init__(
+        self,
+        api_key: str,
+        voice_id: str,
+        model_id: str = "eleven_multilingual_v2",
+        stability: float = 0.45,
+        similarity_boost: float = 0.85,
+        style: float = 0.15,
+        speed: float = 1.0,
+    ):
         self.api_key = api_key
         self.voice_id = voice_id
         self.model_id = model_id
@@ -458,18 +467,31 @@ class ElevenLabsTTSEngine(TTSEngine):
 
     def _synthesize_sync(self, text: str, output_path: Path) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        url = f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}/stream?output_format=mp3_44100_128"
-        payload = json.dumps({
-            "text": text,
-            "model_id": self.model_id,
-            "voice_settings": self.voice_settings,
-        }).encode("utf-8")
-        request = urllib.request.Request(url, data=payload, method="POST", headers={
-            "xi-api-key": self.api_key,
-            "Content-Type": "application/json",
-            "Accept": "audio/mpeg",
-        })
-        with urllib.request.urlopen(request, timeout=60) as response, output_path.open("wb") as audio:
+        url = (
+            f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}/stream"
+            "?output_format=mp3_44100_128"
+        )
+        payload = json.dumps(
+            {
+                "text": text,
+                "model_id": self.model_id,
+                "voice_settings": self.voice_settings,
+            }
+        ).encode("utf-8")
+        request = urllib.request.Request(
+            url,
+            data=payload,
+            method="POST",
+            headers={
+                "xi-api-key": self.api_key,
+                "Content-Type": "application/json",
+                "Accept": "audio/mpeg",
+            },
+        )
+        with (
+            urllib.request.urlopen(request, timeout=60) as response,
+            output_path.open("wb") as audio,
+        ):
             while chunk := response.read(64 * 1024):
                 audio.write(chunk)
         return output_path

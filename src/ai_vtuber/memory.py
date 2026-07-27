@@ -19,6 +19,7 @@ def _now() -> str:
 
 
 RECENT_DIALOGUE_WINDOW_HOURS = 24
+MEMORY_KINDS = {"fact", "preference", "boundary", "event", "relationship"}
 
 
 def _query_terms(text: str) -> tuple[str, ...]:
@@ -107,7 +108,8 @@ class MemoryStore:
                 updated_at TEXT NOT NULL,
                 expires_at TEXT,
                 supersedes_id INTEGER,
-                recall_count INTEGER NOT NULL DEFAULT 0
+                recall_count INTEGER NOT NULL DEFAULT 0,
+                operator_locked INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_memories_owner
                 ON memories_v2(profile_id, owner_id, status, importance DESC);
@@ -161,6 +163,17 @@ class MemoryStore:
             );
             """
         )
+        columns = {
+            str(row["name"])
+            for row in self.connection.execute("PRAGMA table_info(memories_v2)")
+        }
+        if "operator_locked" not in columns:
+            self.connection.execute(
+                """
+                ALTER TABLE memories_v2
+                ADD COLUMN operator_locked INTEGER NOT NULL DEFAULT 0
+                """
+            )
         self.connection.commit()
 
     def start_session(self, profile_id: str, room_id: str) -> str:
@@ -255,6 +268,22 @@ class MemoryStore:
             (assistant_text.strip(), _now(), message_id),
         )
         self.connection.commit()
+
+    def has_viewer_history(
+        self, profile_id: str, platform: str, user_id: str,
+    ) -> bool:
+        """Check for prior dialogue without creating a memory or recall side effect."""
+        row = self.connection.execute(
+            """
+            SELECT 1
+              FROM live_messages AS m
+              JOIN live_sessions AS s ON s.id=m.session_id
+             WHERE s.profile_id=? AND m.platform=? AND m.user_id=?
+             LIMIT 1
+            """,
+            (profile_id, platform, user_id),
+        ).fetchone()
+        return row is not None
 
     def recent_dialogue(
         self,
@@ -418,7 +447,8 @@ class MemoryStore:
     def existing_memories(self, profile_id: str, owner_id: str) -> list[dict[str, Any]]:
         rows = self.connection.execute(
             """
-            SELECT id, kind, content, importance, confidence, status, expires_at
+            SELECT id, kind, content, importance, confidence, status, expires_at,
+                   operator_locked
               FROM memories_v2
              WHERE profile_id=? AND owner_id=?
                AND status IN ('confirmed', 'conflicted')
@@ -427,6 +457,360 @@ class MemoryStore:
             (profile_id, owner_id),
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def viewer_profiles(
+        self,
+        profile_id: str,
+        search: str = "",
+    ) -> list[dict[str, Any]]:
+        """Aggregate the real viewer identity and memory records for one character."""
+        rows = self.connection.execute(
+            """
+            WITH owners(owner_id) AS (
+                SELECT DISTINCT m.platform || ':' || m.user_id
+                  FROM live_messages AS m
+                  JOIN live_sessions AS s ON s.id=m.session_id
+                 WHERE s.profile_id=?
+                UNION
+                SELECT DISTINCT owner_id
+                  FROM memories_v2
+                 WHERE profile_id=?
+            )
+            SELECT
+                owners.owner_id,
+                COALESCE(
+                    (
+                        SELECT m.nickname
+                          FROM live_messages AS m
+                          JOIN live_sessions AS s ON s.id=m.session_id
+                         WHERE s.profile_id=?
+                           AND m.platform || ':' || m.user_id=owners.owner_id
+                         ORDER BY m.created_at DESC, m.rowid DESC
+                         LIMIT 1
+                    ),
+                    owners.owner_id
+                ) AS nickname,
+                (
+                    SELECT COUNT(*)
+                      FROM live_messages AS m
+                      JOIN live_sessions AS s ON s.id=m.session_id
+                     WHERE s.profile_id=?
+                       AND m.platform || ':' || m.user_id=owners.owner_id
+                ) AS message_count,
+                (
+                    SELECT MAX(m.created_at)
+                      FROM live_messages AS m
+                      JOIN live_sessions AS s ON s.id=m.session_id
+                     WHERE s.profile_id=?
+                       AND m.platform || ':' || m.user_id=owners.owner_id
+                ) AS last_seen,
+                (
+                    SELECT COUNT(*)
+                      FROM memories_v2 AS memory
+                     WHERE memory.profile_id=?
+                       AND memory.owner_id=owners.owner_id
+                       AND memory.status IN ('confirmed', 'conflicted')
+                ) AS memory_count
+              FROM owners
+             ORDER BY COALESCE(last_seen, '') DESC, nickname COLLATE NOCASE
+            """,
+            (profile_id, profile_id, profile_id, profile_id, profile_id, profile_id),
+        ).fetchall()
+        needle = str(search or "").strip().casefold()
+        result = [dict(row) for row in rows]
+        if needle:
+            result = [
+                item
+                for item in result
+                if needle in str(item["nickname"]).casefold()
+                or needle in str(item["owner_id"]).casefold()
+            ]
+        return result
+
+    def viewer_memories(
+        self,
+        profile_id: str,
+        owner_id: str,
+        include_inactive: bool = False,
+    ) -> list[dict[str, Any]]:
+        statuses = (
+            ("confirmed", "conflicted", "archived", "deleted")
+            if include_inactive
+            else ("confirmed", "conflicted")
+        )
+        placeholders = ",".join("?" for _ in statuses)
+        rows = self.connection.execute(
+            f"""
+            SELECT id, kind, content, importance, confidence, status,
+                   source_session_id, created_at, updated_at, expires_at,
+                   recall_count, operator_locked
+              FROM memories_v2
+             WHERE profile_id=? AND owner_id=?
+               AND status IN ({placeholders})
+             ORDER BY
+                   CASE status
+                       WHEN 'confirmed' THEN 0
+                       WHEN 'conflicted' THEN 1
+                       WHEN 'archived' THEN 2
+                       ELSE 3
+                   END,
+                   importance DESC,
+                   updated_at DESC
+            """,
+            (profile_id, owner_id, *statuses),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def _validate_manual_memory(
+        owner_id: str,
+        kind: str,
+        content: str,
+        importance: int,
+        confidence: float,
+    ) -> tuple[str, str, int, float]:
+        owner_id = str(owner_id or "").strip()
+        kind = str(kind or "").strip()
+        content = str(content or "").strip()
+        importance = int(importance)
+        confidence = float(confidence)
+        if ":" not in owner_id:
+            raise ValueError("viewer owner_id must include platform and UID")
+        if kind not in MEMORY_KINDS:
+            raise ValueError("invalid memory kind")
+        if not 1 <= len(content) <= 500:
+            raise ValueError("memory content must contain 1 to 500 characters")
+        if not 1 <= importance <= 5:
+            raise ValueError("memory importance must be between 1 and 5")
+        if not 0 <= confidence <= 1:
+            raise ValueError("memory confidence must be between 0 and 1")
+        return kind, content, importance, confidence
+
+    def _log_manual_change(
+        self,
+        owner_id: str,
+        action: str,
+        before: dict[str, Any] | None,
+        after: dict[str, Any] | None,
+        now: str,
+    ) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO memory_change_log(
+                maintenance_run_id, owner_id, action, before_json, after_json,
+                evidence_message_ids_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, '[]', ?)
+            """,
+            (
+                f"operator-{uuid4().hex}",
+                owner_id,
+                action,
+                json.dumps(before, ensure_ascii=False) if before else None,
+                json.dumps(after, ensure_ascii=False) if after else None,
+                now,
+            ),
+        )
+
+    def create_manual_memory(
+        self,
+        profile_id: str,
+        owner_id: str,
+        kind: str,
+        content: str,
+        importance: int,
+        confidence: float,
+        operator_locked: bool = True,
+    ) -> int:
+        kind, content, importance, confidence = self._validate_manual_memory(
+            owner_id,
+            kind,
+            content,
+            importance,
+            confidence,
+        )
+        now = _now()
+        with self.connection:
+            existing = self.connection.execute(
+                """
+                SELECT * FROM memories_v2
+                 WHERE profile_id=? AND owner_id=? AND kind=? AND content=?
+                   AND status IN ('confirmed', 'conflicted')
+                 LIMIT 1
+                """,
+                (profile_id, owner_id, kind, content),
+            ).fetchone()
+            if existing is not None:
+                memory_id = int(existing["id"])
+                before = dict(existing)
+                self.connection.execute(
+                    """
+                    UPDATE memories_v2
+                       SET importance=?, confidence=?, status='confirmed',
+                           updated_at=?, operator_locked=?
+                     WHERE id=?
+                    """,
+                    (
+                        importance,
+                        confidence,
+                        now,
+                        int(bool(operator_locked)),
+                        memory_id,
+                    ),
+                )
+                action = "operator_update"
+            else:
+                before = None
+                cursor = self.connection.execute(
+                    """
+                    INSERT INTO memories_v2(
+                        profile_id, scope, owner_id, kind, content, importance,
+                        confidence, status, source_session_id,
+                        source_message_ids_json, created_at, updated_at,
+                        operator_locked
+                    ) VALUES (?, 'user', ?, ?, ?, ?, ?, 'confirmed',
+                              'operator-ui', '[]', ?, ?, ?)
+                    """,
+                    (
+                        profile_id,
+                        owner_id,
+                        kind,
+                        content,
+                        importance,
+                        confidence,
+                        now,
+                        now,
+                        int(bool(operator_locked)),
+                    ),
+                )
+                memory_id = int(cursor.lastrowid)
+                action = "operator_create"
+            after_row = self.connection.execute(
+                "SELECT * FROM memories_v2 WHERE id=?",
+                (memory_id,),
+            ).fetchone()
+            self._log_manual_change(
+                owner_id,
+                action,
+                before,
+                dict(after_row),
+                now,
+            )
+        return memory_id
+
+    def update_manual_memory(
+        self,
+        profile_id: str,
+        memory_id: int,
+        kind: str,
+        content: str,
+        importance: int,
+        confidence: float,
+        operator_locked: bool = True,
+    ) -> None:
+        row = self.connection.execute(
+            "SELECT * FROM memories_v2 WHERE id=? AND profile_id=?",
+            (int(memory_id), profile_id),
+        ).fetchone()
+        if row is None:
+            raise ValueError("memory does not belong to the selected character")
+        kind, content, importance, confidence = self._validate_manual_memory(
+            str(row["owner_id"]),
+            kind,
+            content,
+            importance,
+            confidence,
+        )
+        duplicate = self.connection.execute(
+            """
+            SELECT id FROM memories_v2
+             WHERE profile_id=? AND owner_id=? AND kind=? AND content=?
+               AND status IN ('confirmed', 'conflicted') AND id!=?
+             LIMIT 1
+            """,
+            (
+                profile_id,
+                str(row["owner_id"]),
+                kind,
+                content,
+                int(memory_id),
+            ),
+        ).fetchone()
+        if duplicate is not None:
+            raise ValueError("an identical active memory already exists")
+        now = _now()
+        before = dict(row)
+        with self.connection:
+            self.connection.execute(
+                """
+                UPDATE memories_v2
+                   SET kind=?, content=?, importance=?, confidence=?,
+                       status='confirmed', updated_at=?, operator_locked=?
+                 WHERE id=?
+                """,
+                (
+                    kind,
+                    content,
+                    importance,
+                    confidence,
+                    now,
+                    int(bool(operator_locked)),
+                    int(memory_id),
+                ),
+            )
+            after_row = self.connection.execute(
+                "SELECT * FROM memories_v2 WHERE id=?",
+                (int(memory_id),),
+            ).fetchone()
+            self._log_manual_change(
+                str(row["owner_id"]),
+                "operator_update",
+                before,
+                dict(after_row),
+                now,
+            )
+
+    def set_manual_memory_status(
+        self,
+        profile_id: str,
+        memory_id: int,
+        status: str,
+    ) -> None:
+        status = str(status or "").strip()
+        if status not in {"confirmed", "deleted"}:
+            raise ValueError("manual memory status must be confirmed or deleted")
+        row = self.connection.execute(
+            "SELECT * FROM memories_v2 WHERE id=? AND profile_id=?",
+            (int(memory_id), profile_id),
+        ).fetchone()
+        if row is None:
+            raise ValueError("memory does not belong to the selected character")
+        now = _now()
+        before = dict(row)
+        with self.connection:
+            self.connection.execute(
+                """
+                UPDATE memories_v2
+                   SET status=?, updated_at=?, operator_locked=?
+                 WHERE id=?
+                """,
+                (
+                    status,
+                    now,
+                    1 if status == "confirmed" else int(row["operator_locked"]),
+                    int(memory_id),
+                ),
+            )
+            after_row = self.connection.execute(
+                "SELECT * FROM memories_v2 WHERE id=?",
+                (int(memory_id),),
+            ).fetchone()
+            self._log_manual_change(
+                str(row["owner_id"]),
+                "operator_restore" if status == "confirmed" else "operator_delete",
+                before,
+                dict(after_row),
+                now,
+            )
 
     def begin_maintenance(
         self,
@@ -522,6 +906,8 @@ class MemoryStore:
                     if target is None:
                         raise ValueError(f"memory {target_id} does not belong to {owner_id}")
                     before = dict(target)
+                    if bool(target["operator_locked"]):
+                        continue
 
                 if action in {"remember", "update", "conflict"}:
                     status = "conflicted" if action == "conflict" else "confirmed"
@@ -532,7 +918,7 @@ class MemoryStore:
                         )
                     duplicate = self.connection.execute(
                         """
-                        SELECT id FROM memories_v2
+                        SELECT id, operator_locked FROM memories_v2
                          WHERE profile_id=? AND owner_id=? AND kind=? AND content=?
                            AND status='confirmed'
                         """,
@@ -540,6 +926,8 @@ class MemoryStore:
                     ).fetchone()
                     if duplicate:
                         memory_id = int(duplicate["id"])
+                        if bool(duplicate["operator_locked"]):
+                            continue
                         self.connection.execute(
                             """
                             UPDATE memories_v2

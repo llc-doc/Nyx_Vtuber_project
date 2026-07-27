@@ -1,1 +1,2 @@
-pyvts==0.3.3
+# Compatibility install profile. Canonical dependency metadata lives in pyproject.toml.
+-e .[vts]
