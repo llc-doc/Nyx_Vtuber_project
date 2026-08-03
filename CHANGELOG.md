@@ -5,6 +5,16 @@ contracts.
 
 ## [Unreleased]
 
+- Replaced the verbose Executive proposal with a compact v3 contract, removed
+  duplicated autonomous transcript events from planner context, and reduced a
+  real-session context snapshot from 9,603 to 5,181 characters.
+- Unified autonomous sentence/character limits with the model stage contract;
+  invalid or sentence-less provider output now fails silently instead of
+  speaking a scripted format apology, while actual speech becomes the public
+  entry summary and closing payoff.
+- Raised the segment hard stop from four to six spoken beats while requiring
+  each continuation to add distinct new information, allowing Nyx to close
+  naturally without turning every topic into a fixed four-step routine.
 - Added a hybrid audience fast lane: viewer messages can enter the existing
   one-pass Actor stream immediately while Nyx Executive retains ownership of
   the following topic direction.

@@ -205,6 +205,31 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertNotIn("导演", payload)
         self.assertNotIn("director", payload.casefold())
 
+    def test_autonomous_request_does_not_duplicate_the_next_beat_as_q(self):
+        message = ChatMessage("Nyx", "重复的内部方向", platform="nyx-executive")
+        payload = __import__("json").loads(
+            DoubaoLLMEngine._dynamic_input(
+                message,
+                {
+                    "turn_kind": "autonomous_stage_beat",
+                    "recent_dialogue": [],
+                    "viewer_memories": [],
+                    "live_state": {
+                        "next_beat": {
+                            "direction": "只保留这里的内部方向",
+                        }
+                    },
+                },
+            )
+        )
+
+        self.assertEqual(payload["k"], "autonomous_stage_beat")
+        self.assertNotIn("q", payload)
+        self.assertEqual(
+            payload["s"]["next_beat"]["direction"],
+            "只保留这里的内部方向",
+        )
+
     def test_expression_atom_repeat_count_runs_complete_toggle_cycles(self):
         async def exercise():
             events: list[str] = []
@@ -378,9 +403,7 @@ class StreamProtocolTests(unittest.TestCase):
             ]
 
         segments = asyncio.run(collect_segments())
-        self.assertEqual(len(segments), 1)
-        self.assertNotIn("actions", segments[0].text)
-        self.assertNotIn("star_eyes", segments[0].text)
+        self.assertEqual(segments, [])
 
     def test_reserved_closing_tag_split_across_deltas_is_never_spoken(self):
         parser = ActionMarkerParser()
@@ -418,6 +441,32 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertEqual([item.text for item in segments], ["第一句完整。"])
         self.assertEqual("".join(parts), "第一句完整。")
         self.assertEqual(result["discarded_chars"], len("第二句被供应商截断"))
+
+    def test_incomplete_provider_without_a_sentence_has_no_scripted_fallback(self):
+        pipeline = VtuberPipeline(
+            None, None, None, self.FakeVTS(), None, Path("output"),
+            logger=logging.getLogger("test_stream"),
+        )
+        parts = []
+        result = {}
+
+        async def llm_stream():
+            yield "这句话在结束前就被供应商截断"
+
+        async def collect_segments():
+            return [
+                segment async for segment in pipeline._segment_llm_stream(
+                    llm_stream(),
+                    parts,
+                    finish_reason_reader=lambda: "max_output_tokens",
+                    stream_result=result,
+                )
+            ]
+
+        segments = asyncio.run(collect_segments())
+        self.assertEqual(segments, [])
+        self.assertEqual(parts, [])
+        self.assertEqual(result["stop_reason"], "provider_incomplete")
 
     def test_audience_interrupt_stops_autonomous_text_on_sentence_boundary(self):
         pipeline = VtuberPipeline(

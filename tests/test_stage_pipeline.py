@@ -23,6 +23,12 @@ class RecordingLLM:
         yield "今晚我想从月亮聊起。"
 
 
+class StructuredOutputLLM(RecordingLLM):
+    async def stream_reply(self, message, context):
+        self.contexts.append(context)
+        yield '{"reply":"这段结构化元数据绝不能被念出来"}'
+
+
 class RecordingTTS:
     def set_style(self, style):
         return None
@@ -311,6 +317,82 @@ def test_pipeline_records_stage_facts_and_supplies_compact_state(tmp_path):
     assert events[-1].payload["response"] == "今晚我想从月亮聊起。"
 
 
+def test_invalid_actor_stream_fails_silently_without_scripted_meta_speech(tmp_path):
+    session_id = "invalid-actor-stream"
+    stage = StageRuntime(
+        session_id=session_id,
+        event_log=EventLog(tmp_path / "invalid-events.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={"autonomy_enabled": False},
+    )
+    llm = StructuredOutputLLM()
+    pipeline = VtuberPipeline(
+        SimulatedChatInput(
+            [
+                ChatMessage(
+                    "观众甲",
+                    "测试无效输出",
+                    platform="simulated",
+                    message_id="invalid-message",
+                    session_id=session_id,
+                )
+            ],
+            delay_seconds=0,
+        ),
+        llm,
+        RecordingTTS(),
+        FakeVTS(),
+        FakeAudio(),
+        tmp_path / "invalid-output",
+        session_id=session_id,
+        idle_actions=(),
+        stage_runtime=stage,
+    )
+
+    asyncio.run(pipeline.run())
+
+    events = [event for event, _ in stage.event_log.events(session_id)]
+    assert [event.kind for event in events] == [
+        "session.started",
+        "operator.contract",
+        "audience.message",
+        "actor.turn.started",
+        "actor.turn.failed",
+    ]
+    assert events[-1].payload["error_type"] == "EmptyActorOutput"
+    assert "格式" not in str([event.payload for event in events])
+    assert "换个更短" not in str([event.payload for event in events])
+
+
+def test_autonomous_speech_budget_comes_from_the_stage_contract(tmp_path):
+    stage = StageRuntime(
+        session_id="speech-budget",
+        event_log=EventLog(tmp_path / "budget-events.jsonl"),
+    )
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={
+            "autonomy_enabled": True,
+            "next_window": {
+                "target_sentences": 3,
+                "max_output_characters": 140,
+            },
+        },
+    )
+    pipeline = VtuberPipeline(
+        None, None, None, FakeVTS(), FakeAudio(), tmp_path / "budget-output",
+        stage_runtime=stage,
+    )
+
+    assert pipeline._actor_speech_budget("nyx_autonomous") == (3, 140)
+    assert pipeline._actor_speech_budget("audience") == (2, 72)
+
+
 def test_audience_context_hides_internal_segment_planning_fields(tmp_path):
     stage = StageRuntime(
         session_id="compact-audience",
@@ -478,6 +560,18 @@ def test_autonomous_proposal_uses_the_existing_one_pass_actor_stream(tmp_path):
     assert actor_context["live_state"]["next_beat"]["topic"] == "夜晚和真实表达"
     assert actor_context["live_state"]["next_beat"]["factual_anchors"] == []
     assert actor_context["live_state"]["next_beat"]["content_mode"] == "opinion"
+    assert set(actor_context["live_state"]["next_beat"]) == {
+        "topic",
+        "phase",
+        "direction",
+        "new_information",
+        "delivery_mode",
+        "content_mode",
+        "audience_effect",
+        "factual_anchors",
+        "stance",
+        "promise",
+    }
     events = [event for event, _ in stage.event_log.events(session_id)]
     assert [event.kind for event in events] == [
         "session.started",
@@ -613,12 +707,13 @@ def test_zero_audience_pipeline_completes_a_three_beat_solo_show(tmp_path, caplo
 
     assert len(actor.contexts) == 3
     assert [
-        context["live_state"]["next_beat"]["segment_phase"]
+        context["live_state"]["next_beat"]["phase"]
         for context in actor.contexts
     ] == ["hook", "challenge", "payoff"]
     assert stage.state.show_segment.status == "completed"
     assert stage.state.show_segment.beat_index == 3
-    assert stage.state.show_segment.payoff
+    assert stage.state.show_segment.entry_summary == "今晚我想从月亮聊起。"
+    assert stage.state.show_segment.payoff == "今晚我想从月亮聊起。"
     events = [event for event, _ in stage.event_log.events(session_id)]
     assert sum(event.kind == "show.beat.completed" for event in events) == 3
     assert sum(event.kind == "show.segment.completed" for event in events) == 1

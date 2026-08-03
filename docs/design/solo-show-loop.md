@@ -1,10 +1,10 @@
-# Nyx Solo Show Loop 0.2
+# Nyx Solo Show Loop 0.3
 
 ## 目标与边界
 
 Solo Show Loop 把“没有弹幕”视为默认直播状态，而不是异常或等待状态。Nyx 应能从自己的人格、兴趣、开放线程和可靠材料中启动一段内容，持续推进并兑现一个明确承诺；观众输入可以改变路线，但不是节目继续运行的燃料。
 
-0.2 已完成的是可运行的状态、事实与纠错闭环，不代表内容质量已经通过真实直播验证。它保持现有一次流式 Actor → TTS 路径，不增加第二次回复排序，也不让本地关键词规则替 Nyx 选择语义走向。
+0.3 已完成的是可运行的状态、事实与纠错闭环，不代表内容质量已经通过真实直播验证。它保持现有一次流式 Actor → TTS 路径，不增加第二次回复排序，也不让本地关键词规则替 Nyx 选择语义走向。
 
 ## 节目段落状态
 
@@ -29,7 +29,7 @@ Solo Show Loop 把“没有弹幕”视为默认直播状态，而不是异常�
 hook → develop → challenge → rehook → audience_window → payoff
 ```
 
-这不是固定脚本。Executive 可以跳过或改变中间阶段，但同一段内不能连续重复阶段。新段落从 `start` 开始；后续提案选择 `advance`、`close`，或在观众反馈让旧路线失效时用 `replace`。`close` 必须给出具体 payoff 及其类型。
+这不是固定脚本。Executive 可以跳过或改变中间阶段、随时提前收束；六个 spoken beat 只是防止无界拖延的硬上限，不是六步节目单。同一段内不能连续重复阶段或复述相同 `new_information`。新段落从 `start` 开始；后续提案选择 `advance`、`close`，或在观众反馈让旧路线失效时用 `replace`。`close` 必须给出具体 payoff 及其类型。
 
 ## 运行链路
 
@@ -56,10 +56,12 @@ PolicyGate 会拒绝：
 - 观众纠正已使路线失效，却仍以 `advance` 延续旧路线；此时必须 `close` 或 `replace`；
 - 没有具体 payoff 或 payoff 类型的关闭动作。
 
-Executive 输出采用紧凑的条件式 JSON：所有提案只要求基础语义字段；`start` 才需要
-`segment_promise`；活动 `segment_id` 由本地状态绑定，不要求模型复制；`close` 需要
-`payoff` 与 `payoff_kind`。每个 spoken beat 还必须声明 `content_mode` 与
-`audience_effect`；`grounded` 只能引用近期已接受事件的 `anchor_id`。字段和总 JSON 都有本地长度上限，并为云端输出保留 token 余量。截断、
+Executive 输出采用紧凑 v3 JSON。基础字段为 `origin`、`why_nyx_cares`、`topic`、
+`segment_action`、`segment_phase`、`hook`、`new_information`、`content_mode`、
+`audience_effect` 和 `factual_anchors`；`start/replace` 才需要 `segment_promise`，`close` 才需要
+`payoff/payoff_kind`。revision、segment ID、priority、interrupt policy、分支树和退出条件由
+本地状态拥有，不再要求模型复制或由兼容逻辑偷偷修复。`grounded` 只能引用近期已接受事件
+的 `anchor_id`。截断、
 Markdown 或非法 JSON 会作为可恢复的 `nyx.executive.rejected` 记录；连续两次会进入
 退避窗口。如果请求期间弹幕、接管或其他舞台事件已经改变 revision，旧结果只记录为
 `nyx.executive.superseded`，不会显示成直播故障，也不会执行。
@@ -70,6 +72,12 @@ Markdown 或非法 JSON 会作为可恢复的 `nyx.executive.rejected` 记录；
 的影响由 EventLog 和状态迁移证明，而不是只依赖提示词中的一句要求。
 
 EventLog 仍可回放旧记录；新云端输出若缺少 Topic、内容类型、纠错效果或关闭契约会被明确拒绝，不再用旧默认值把不完整语义伪装成可执行计划。
+
+Executive 只接收十条去重后的近期事件：自主 Actor 台词由匹配的
+`show.beat.completed` 表示，不再同时重复发送 `actor.turn.completed`。Actor 只看到本次
+方向、新信息、表达方式、事实锚点和条件式 promise/payoff，不接收 Executive 的分支树、
+内部动机、事务 ID 或过期计划。实际播出的台词而非预写摘要会成为 OBS 随机进入摘要；关闭
+段落时，实际台词也会成为公开 payoff，计划值只保留为审计字段。
 
 ## 零观众表达规则
 

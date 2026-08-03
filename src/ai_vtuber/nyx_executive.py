@@ -11,9 +11,7 @@ from .character_cognition import CharacterConstitution, CognitionProjection
 from .stage_runtime import (
     ALLOWED_AUDIENCE_EFFECTS,
     ALLOWED_CONTENT_MODES,
-    ALLOWED_INTERRUPT_POLICIES,
     ALLOWED_PAYOFF_KINDS,
-    ALLOWED_PROPOSAL_INTENTS,
     ALLOWED_SEGMENT_ACTIONS,
     ALLOWED_SEGMENT_PHASES,
     GROUNDING_EVENT_KINDS,
@@ -36,9 +34,7 @@ class ExecutiveContractError(ValueError):
 @dataclass(frozen=True)
 class ExecutiveSettings:
     proposal_ttl_seconds: float = 30.0
-    recent_event_limit: int = 16
-    max_branches: int = 2
-    max_evidence: int = 2
+    recent_event_limit: int = 10
     max_factual_anchors: int = 2
 
 
@@ -100,7 +96,6 @@ class NyxExecutive:
             "actor.turn.completed",
             "show.beat.completed",
             "show.beat.interrupted",
-            "show.segment.completed",
             "operator.command",
             "operator.suggest_topic",
             "performance.started",
@@ -111,6 +106,14 @@ class NyxExecutive:
         for event, revision in reversed(records):
             if event.kind not in useful_kinds:
                 continue
+            if (
+                event.kind == "actor.turn.completed"
+                and str(event.payload.get("origin", "")).strip() == "nyx_autonomous"
+            ):
+                # The matching show.beat.completed record already carries the
+                # autonomous speech plus its semantic lifecycle. Sending both
+                # made every autonomous turn appear twice in the next request.
+                continue
             if event.kind == "operator.command":
                 payload = {
                     "mode": event.payload.get("mode", ""),
@@ -118,17 +121,19 @@ class NyxExecutive:
                 }
             elif event.kind == "audience.message":
                 payload = {
-                    "user": event.payload.get("user", ""),
-                    "text": event.payload.get("text", ""),
+                    "text": str(event.payload.get("text", ""))[:240],
                 }
             elif event.kind == "actor.turn.completed":
                 payload = {
                     key: event.payload.get(key, "")
                     for key in (
-                        "origin", "response", "topic", "content_mode", "proposal_id",
+                        "origin", "topic", "content_mode", "proposal_id",
                     )
                     if event.payload.get(key, "") not in ("", None, [])
                 }
+                response = str(event.payload.get("response", "")).strip()
+                if response:
+                    payload["response"] = response[:240]
             elif event.kind == "show.beat.completed":
                 payload = {
                     key: event.payload.get(key, "")
@@ -138,12 +143,9 @@ class NyxExecutive:
                     )
                     if event.payload.get(key, "") not in ("", None, [])
                 }
-            elif event.kind == "show.segment.completed":
-                payload = {
-                    key: event.payload.get(key, "")
-                    for key in ("segment_id", "topic", "payoff", "payoff_kind")
-                    if event.payload.get(key, "") not in ("", None, [])
-                }
+                excerpt = str(event.payload.get("response_excerpt", "")).strip()
+                if excerpt:
+                    payload["response_excerpt"] = excerpt[:240]
             else:
                 payload = {
                     key: value
@@ -181,76 +183,47 @@ class NyxExecutive:
         cognition = CognitionProjection.from_events(
             profile_events,
         )
+        active_topics = [
+            {
+                "topic_id": node.topic_id,
+                "topic": node.topic,
+                "stance": node.stance,
+                "status": node.status,
+            }
+            for node in cognition.topic_graph.active[-4:]
+        ]
+        recent_topics = [
+            {"topic": node.topic, "status": node.status}
+            for node in cognition.topic_graph.nodes
+            if node.status not in {"active", "paused"}
+        ][-4:]
         return {
-            "protocol": "nyx-stage-proposal-v2",
+            "protocol": "nyx-stage-proposal-v3",
             "character_constitution": self.constitution.to_dict(),
-            "evolving_self_model": cognition.self_model.to_dict(),
-            "topic_graph": cognition.topic_graph.to_dict(),
+            "evolving_self_model": {
+                "interests": list(cognition.self_model.interests[-6:]),
+                "attitudes": list(cognition.self_model.attitudes[-6:]),
+                "open_questions": list(cognition.self_model.open_questions[-6:]),
+            },
+            "topic_graph": {
+                "active": active_topics,
+                "recent": recent_topics,
+            },
             "stage": state.actor_context(),
             "recent_events": self._recent_events(),
-            "output_contract": {
-                "decision": "propose or wait",
-                "format": "one compact JSON object; omit empty optional fields",
-                "required_when_propose": [
-                    "intent",
-                    "origin",
-                    "why_nyx_cares",
-                    "topic",
-                    "hook",
-                    "exit_condition",
-                    "interrupt_policy",
-                ],
-                "allowed_intents": sorted(ALLOWED_PROPOSAL_INTENTS),
-                "allowed_interrupt_policies": sorted(ALLOWED_INTERRUPT_POLICIES),
-                "solo_show": {
-                    "required_for_spoken_beats": [
-                        "segment_action",
-                        "segment_phase",
-                        "beat_job",
-                        "new_information",
-                        "tension",
-                        "delivery_mode",
-                        "content_mode",
-                        "audience_effect",
-                    ],
-                    "conditional_fields": {
-                        "start": ["segment_promise"],
-                        "advance": [],
-                        "close": ["payoff", "payoff_kind"],
-                        "replace": ["topic", "segment_promise"],
-                    },
-                    "allowed_actions": sorted(ALLOWED_SEGMENT_ACTIONS),
-                    "allowed_phases": sorted(ALLOWED_SEGMENT_PHASES),
-                    "allowed_content_modes": sorted(ALLOWED_CONTENT_MODES),
-                    "allowed_audience_effects": sorted(ALLOWED_AUDIENCE_EFFECTS),
-                    "allowed_payoff_kinds": sorted(ALLOWED_PAYOFF_KINDS),
-                    "max_spoken_beats": MAX_SEGMENT_BEATS,
-                    "current_beat_index": state.show_segment.beat_index,
-                    "required_next_action": (
-                        "close"
-                        if state.show_segment.active
-                        and state.show_segment.beat_index >= MAX_SEGMENT_BEATS - 1
-                        else "start" if not state.show_segment.active else "advance_close_or_replace"
-                    ),
-                    "rule": (
-                        "start a self-contained segment when none is active; otherwise "
-                        "advance/close the active segment, or replace it when live feedback "
-                        "makes the old route no longer worth finishing; advance/close keep "
-                        "the exact active topic, and any audience_effect cites its anchor"
-                    ),
-                },
-                "length_limits": {
-                    "total_json_characters": 1600,
-                    "topic": 80,
-                    "why_nyx_cares": 120,
-                    "hook": 120,
-                    "beat_job": 100,
-                    "new_information": 140,
-                    "tension": 120,
-                    "segment_promise": 140,
-                    "payoff": 120,
-                    "list_items_each": 120,
-                },
+            "contract": {
+                "actions": sorted(ALLOWED_SEGMENT_ACTIONS),
+                "phases": sorted(ALLOWED_SEGMENT_PHASES),
+                "content_modes": sorted(ALLOWED_CONTENT_MODES),
+                "audience_effects": sorted(ALLOWED_AUDIENCE_EFFECTS),
+                "payoff_kinds": sorted(ALLOWED_PAYOFF_KINDS),
+                "required_action": (
+                    "close"
+                    if state.show_segment.active
+                    and state.show_segment.beat_index >= MAX_SEGMENT_BEATS - 1
+                    else "start" if not state.show_segment.active else "advance_close_or_replace"
+                ),
+                "max_beats": MAX_SEGMENT_BEATS,
             },
         }
 
@@ -278,21 +251,6 @@ class NyxExecutive:
                 break
         return tuple(result)
 
-    @staticmethod
-    def _bounded_priority(value: Any) -> int:
-        """Normalize unreliable model vocabulary without losing a proposal."""
-        if isinstance(value, str):
-            text = value.strip().casefold()
-            named = {"low": 1, "medium": 5, "high": 10, "urgent": 20}
-            if text in named:
-                return named[text]
-            value = text
-        try:
-            priority = int(value)
-        except (TypeError, ValueError):
-            return 0
-        return max(0, min(100, priority))
-
     async def propose(self) -> StageProposal | None:
         state = self.stage.snapshot()
         if not state.autonomy_enabled or state.floor not in {"idle", "observing", "planning"}:
@@ -312,96 +270,52 @@ class NyxExecutive:
         # while the request is in flight, PolicyGate will reject this proposal
         # as stale instead of trusting or blaming a copied model number.
         expected_revision = state.revision
-        intent = str(raw.get("intent", "")).strip().casefold()
-        lifecycle_intent = intent if intent in ALLOWED_SEGMENT_ACTIONS else ""
-        if lifecycle_intent:
-            # Models occasionally place the lifecycle action in ``intent``.
-            # Repair the unambiguous schema slip locally; semantic authorship
-            # remains in the model's other fields.
-            raw = dict(raw)
-            raw["segment_action"] = lifecycle_intent
-            if lifecycle_intent == "close":
-                intent = "transition"
-                raw["segment_phase"] = "payoff"
-            else:
-                intent = "continue_topic"
-            self.logger.warning(
-                "NYX_EXECUTIVE normalized lifecycle intent=%s semantic_intent=%s",
-                lifecycle_intent,
-                intent,
-            )
-        if intent not in ALLOWED_PROPOSAL_INTENTS:
-            raise ExecutiveContractError(
-                f"Nyx Executive returned unsupported intent: {intent}"
-            )
-        interrupt_policy = str(raw.get("interrupt_policy", "")).strip()
-        if interrupt_policy not in ALLOWED_INTERRUPT_POLICIES:
-            raise ExecutiveContractError("Nyx Executive returned unsupported interrupt policy")
         origin = self._bounded_text(raw.get("origin"), 40)
         motivation = self._bounded_text(raw.get("why_nyx_cares"), 120)
+        topic = self._bounded_text(raw.get("topic"), 80)
         hook = self._bounded_text(raw.get("hook"), 120)
-        exit_condition = self._bounded_text(raw.get("exit_condition"), 120)
-        if not all((origin, motivation, hook, exit_condition)):
-            raise ExecutiveContractError("Nyx Executive proposal is missing required semantic fields")
         segment_action = str(raw.get("segment_action", "")).strip()
         segment_phase = str(raw.get("segment_phase", "")).strip()
-        segment_id = str(raw.get("segment_id", "")).strip()
+        new_information = self._bounded_text(raw.get("new_information"), 140)
+        if not all(
+            (origin, motivation, topic, hook, segment_action, segment_phase, new_information)
+        ):
+            raise ExecutiveContractError(
+                "Nyx Executive proposal is missing required compact fields"
+            )
+        if segment_action not in ALLOWED_SEGMENT_ACTIONS:
+            raise ExecutiveContractError("Nyx Executive returned unsupported segment action")
+        if segment_phase not in ALLOWED_SEGMENT_PHASES:
+            raise ExecutiveContractError("Nyx Executive returned unsupported segment phase")
+
+        segment_id = ""
         replaced_segment_id = ""
-        if intent != "observe":
-            if not segment_action or not segment_phase:
-                raise ExecutiveContractError(
-                    "Nyx Executive proposal is missing segment action or phase"
-                )
-            if segment_action not in ALLOWED_SEGMENT_ACTIONS:
-                raise ExecutiveContractError("Nyx Executive returned unsupported segment action")
-            if segment_phase not in ALLOWED_SEGMENT_PHASES:
-                raise ExecutiveContractError("Nyx Executive returned unsupported segment phase")
-            if segment_action in {"advance", "close"}:
-                if not state.show_segment.active:
-                    raise ExecutiveContractError("Nyx Executive tried to advance a missing show segment")
-                if segment_id and segment_id != state.show_segment.segment_id:
-                    raise ExecutiveContractError("Nyx Executive returned the wrong active segment id")
-                segment_id = state.show_segment.segment_id
-            elif segment_action == "replace":
-                if not state.show_segment.active:
-                    raise ExecutiveContractError("Nyx Executive tried to replace a missing show segment")
-                replaced_segment_id = state.show_segment.segment_id
-                segment_id = ""
-            if (
-                segment_action == "advance"
-                and state.show_segment.active
-                and state.show_segment.beat_index >= MAX_SEGMENT_BEATS - 1
-            ):
-                raise ExecutiveContractError(
-                    "Nyx Executive must close the active segment by its final beat"
-                )
-        topic = self._bounded_text(raw.get("topic"), 80)
-        if not topic and segment_action in {"advance", "close"}:
-            topic = state.show_segment.title
-        if intent != "observe" and not topic:
-            raise ExecutiveContractError("Nyx Executive proposal is missing a topic")
+        if segment_action in {"advance", "close"}:
+            if not state.show_segment.active:
+                raise ExecutiveContractError("Nyx Executive tried to advance a missing show segment")
+            segment_id = state.show_segment.segment_id
+        elif segment_action == "replace":
+            if not state.show_segment.active:
+                raise ExecutiveContractError("Nyx Executive tried to replace a missing show segment")
+            replaced_segment_id = state.show_segment.segment_id
+        if (
+            segment_action == "advance"
+            and state.show_segment.active
+            and state.show_segment.beat_index >= MAX_SEGMENT_BEATS - 1
+        ):
+            raise ExecutiveContractError(
+                "Nyx Executive must close the active segment by its final beat"
+            )
+
         content_mode = str(raw.get("content_mode", "")).strip().casefold()
         audience_effect = str(raw.get("audience_effect", "")).strip().casefold()
         payoff_kind = str(raw.get("payoff_kind", "")).strip().casefold()
-        if intent != "observe" and content_mode not in ALLOWED_CONTENT_MODES:
+        if content_mode not in ALLOWED_CONTENT_MODES:
             raise ExecutiveContractError("Nyx Executive returned unsupported content mode")
-        if intent != "observe" and audience_effect not in ALLOWED_AUDIENCE_EFFECTS:
+        if audience_effect not in ALLOWED_AUDIENCE_EFFECTS:
             raise ExecutiveContractError("Nyx Executive returned unsupported audience effect")
         if segment_action == "close" and payoff_kind not in ALLOWED_PAYOFF_KINDS:
             raise ExecutiveContractError("Nyx Executive returned unsupported payoff kind")
-        required_beat_fields = {
-            name: self._bounded_text(raw.get(name), limit)
-            for name, limit in {
-                "beat_job": 100,
-                "new_information": 140,
-                "tension": 120,
-                "delivery_mode": 40,
-            }.items()
-        }
-        if intent != "observe" and not all(required_beat_fields.values()):
-            raise ExecutiveContractError(
-                "Nyx Executive proposal is missing spoken beat fields"
-            )
         segment_promise = self._bounded_text(raw.get("segment_promise"), 140)
         if segment_action in {"start", "replace"} and not segment_promise:
             raise ExecutiveContractError(
@@ -412,6 +326,15 @@ class NyxExecutive:
             raise ExecutiveContractError(
                 "Nyx Executive proposal is missing the closing payoff"
             )
+        intent = "transition" if segment_action == "close" else "continue_topic"
+        delivery_mode = {
+            "hook": "lively_concise",
+            "develop": "conversational_concise",
+            "challenge": "pointed_concise",
+            "rehook": "lively_concise",
+            "audience_window": "open_concise",
+            "payoff": "decisive_concise",
+        }[segment_phase]
         return StageProposal.create(
             session_id=self.stage.session_id,
             expected_revision=expected_revision,
@@ -421,36 +344,31 @@ class NyxExecutive:
             stance=self._bounded_text(raw.get("stance"), 100),
             topic=topic,
             hook=hook,
-            possible_branches=self._bounded_strings(
-                raw.get("possible_branches"), self.settings.max_branches,
-            ),
-            exit_condition=exit_condition,
+            possible_branches=(),
+            exit_condition=segment_promise or payoff,
             callback_plan=self._bounded_text(raw.get("callback_plan"), 100),
             segment_id=segment_id,
             segment_action=segment_action,
             segment_phase=segment_phase,
-            segment_promise=(
-                segment_promise
-                or (state.show_segment.promise if state.show_segment.active else exit_condition)
-            ),
-            entry_summary=self._bounded_text(raw.get("entry_summary"), 100) or hook,
-            intervention_cue=self._bounded_text(raw.get("intervention_cue"), 100),
+            segment_promise=segment_promise or state.show_segment.promise,
+            entry_summary="",
+            intervention_cue="",
             payoff=payoff,
-            beat_job=required_beat_fields["beat_job"],
-            new_information=required_beat_fields["new_information"],
-            tension=required_beat_fields["tension"],
-            delivery_mode=required_beat_fields["delivery_mode"],
-            evidence=self._bounded_strings(raw.get("evidence"), self.settings.max_evidence),
+            beat_job=hook,
+            new_information=new_information,
+            tension="",
+            delivery_mode=delivery_mode,
+            evidence=(),
             factual_anchors=self._bounded_strings(
                 raw.get("factual_anchors"), self.settings.max_factual_anchors,
             ),
-            content_mode=content_mode or "opinion",
-            audience_effect=audience_effect or "none",
+            content_mode=content_mode,
+            audience_effect=audience_effect,
             payoff_kind=payoff_kind,
             replaced_segment_id=replaced_segment_id,
             expires_at=time.time() + max(1.0, self.settings.proposal_ttl_seconds),
-            priority=self._bounded_priority(raw.get("priority", 0)),
-            interrupt_policy=interrupt_policy,
+            priority=0,
+            interrupt_policy="when_idle",
         )
 
     async def propose_and_submit(self):

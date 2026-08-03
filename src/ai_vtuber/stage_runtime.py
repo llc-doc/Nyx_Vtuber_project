@@ -20,7 +20,6 @@ from uuid import uuid4
 
 MAX_EVENT_BYTES = 64 * 1024
 ALLOWED_PROPOSAL_INTENTS = {
-    "observe",
     "react_cluster",
     "continue_topic",
     "ask_audience",
@@ -38,7 +37,7 @@ ALLOWED_SEGMENT_PHASES = {
     "audience_window",
     "payoff",
 }
-MAX_SEGMENT_BEATS = 4
+MAX_SEGMENT_BEATS = 6
 ALLOWED_CONTENT_MODES = {"grounded", "opinion", "hypothetical"}
 ALLOWED_AUDIENCE_EFFECTS = {"none", "engage", "redirect", "correct"}
 ALLOWED_PAYOFF_KINDS = {"insight", "decision", "reveal", "result", "callback"}
@@ -233,12 +232,8 @@ class StageProposal:
             intervention_cue=str(intervention_cue).strip(),
             payoff=str(payoff).strip(),
             beat_job=str(beat_job).strip() or str(hook).strip(),
-            new_information=(
-                str(new_information).strip()
-                or str(stance).strip()
-                or str(hook).strip()
-            ),
-            tension=str(tension).strip() or str(why_nyx_cares).strip(),
+            new_information=str(new_information).strip(),
+            tension=str(tension).strip(),
             delivery_mode=str(delivery_mode).strip() or "lively_concise",
             evidence=tuple(str(item).strip() for item in evidence if str(item).strip()),
             factual_anchors=tuple(str(item).strip() for item in factual_anchors if str(item).strip()),
@@ -480,7 +475,12 @@ class PolicyGate:
                 return reject("invalid_interrupt_policy", "proposal interrupt policy is unsupported")
             segment_action = str(event.payload.get("segment_action", "")).strip()
             segment_phase = str(event.payload.get("segment_phase", "")).strip()
-            if segment_action and segment_action not in ALLOWED_SEGMENT_ACTIONS:
+            if not segment_action:
+                return reject(
+                    "missing_segment_action",
+                    "every Executive proposal must own one show-segment action",
+                )
+            if segment_action not in ALLOWED_SEGMENT_ACTIONS:
                 return reject("invalid_segment_action", "proposal segment action is unsupported")
             if segment_phase and segment_phase not in ALLOWED_SEGMENT_PHASES:
                 return reject("invalid_segment_phase", "proposal segment phase is unsupported")
@@ -490,9 +490,7 @@ class PolicyGate:
                     return reject("missing_topic", "every spoken beat requires a stable topic")
                 missing_beat_fields = [
                     field_name
-                    for field_name in (
-                        "beat_job", "new_information", "tension", "delivery_mode",
-                    )
+                    for field_name in ("beat_job", "new_information", "delivery_mode")
                     if not str(event.payload.get(field_name, "")).strip()
                 ]
                 if missing_beat_fields:
@@ -595,6 +593,13 @@ class PolicyGate:
                         "repeated_segment_phase",
                         "each spoken beat must perform a distinct segment phase",
                     )
+                if topic_key(event.payload.get("new_information", "")) == topic_key(
+                    state.show_segment.last_new_information
+                ):
+                    return reject(
+                        "repeated_new_information",
+                        "the next beat must add information not already delivered",
+                    )
                 if (
                     segment_action == "advance"
                     and state.show_segment.beat_index >= MAX_SEGMENT_BEATS - 1
@@ -689,11 +694,8 @@ class StageReducer:
                 floor="emergency", autonomy_enabled=False, pending_proposal_id="",
             )
         elif kind == "nyx.proposal.accepted":
-            intent = str(payload.get("intent", "")).strip()
-            changes["floor"] = "observing" if intent == "observe" else "planning"
-            changes["pending_proposal_id"] = (
-                "" if intent == "observe" else event.event_id
-            )
+            changes["floor"] = "planning"
+            changes["pending_proposal_id"] = event.event_id
         elif kind == "show.beat.completed":
             changes["pending_proposal_id"] = ""
             segment_action = str(payload.get("segment_action", "")).strip()
@@ -712,7 +714,10 @@ class StageReducer:
                     promise=str(payload.get("promise", "")).strip(),
                     phase=phase or "hook",
                     beat_index=1,
-                    entry_summary=str(payload.get("entry_summary", "")).strip(),
+                    entry_summary=(
+                        str(payload.get("entry_summary", "")).strip()
+                        or str(payload.get("response_excerpt", "")).strip()[:160]
+                    ),
                     intervention_cue=str(payload.get("intervention_cue", "")).strip(),
                     payoff=str(payload.get("payoff", "")).strip(),
                     payoff_kind=str(payload.get("payoff_kind", "")).strip(),
@@ -728,7 +733,11 @@ class StageReducer:
                     promise=str(payload.get("promise", "")).strip() or state.show_segment.promise,
                     phase=phase or state.show_segment.phase,
                     beat_index=state.show_segment.beat_index + 1,
-                    entry_summary=str(payload.get("entry_summary", "")).strip() or state.show_segment.entry_summary,
+                    entry_summary=(
+                        str(payload.get("entry_summary", "")).strip()
+                        or str(payload.get("response_excerpt", "")).strip()[:160]
+                        or state.show_segment.entry_summary
+                    ),
                     intervention_cue=str(payload.get("intervention_cue", "")).strip() or state.show_segment.intervention_cue,
                     payoff=str(payload.get("payoff", "")).strip() or state.show_segment.payoff,
                     payoff_kind=str(payload.get("payoff_kind", "")).strip() or state.show_segment.payoff_kind,

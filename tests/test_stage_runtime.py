@@ -83,6 +83,8 @@ def test_event_log_replays_the_same_state(tmp_path):
         hook="你们看到今晚的月亮，会先想到哪里？",
         segment_action="start",
         segment_phase="hook",
+        segment_promise="比较不同联想后形成一个暂时判断",
+        new_information="月光可以触发地点之外的情绪联想",
     )
     assert runtime.submit_proposal(proposal).accepted
     assert complete_beat(runtime, proposal).accepted
@@ -168,6 +170,8 @@ def test_completed_topic_has_a_local_restart_cooldown(tmp_path):
         hook="Open the topic.",
         segment_action="start",
         segment_phase="hook",
+        segment_promise="Reach one distinct result.",
+        new_information="The topic has a specific claim worth testing.",
     )
     assert runtime.submit_proposal(start).accepted
     assert complete_beat(runtime, start).accepted
@@ -184,6 +188,7 @@ def test_completed_topic_has_a_local_restart_cooldown(tmp_path):
         segment_phase="payoff",
         payoff="A concrete result.",
         payoff_kind="result",
+        new_information="The test now has a concrete result.",
     )
     assert runtime.submit_proposal(close).accepted
     assert complete_beat(runtime, close).accepted
@@ -207,6 +212,8 @@ def test_completed_topic_has_a_local_restart_cooldown(tmp_path):
         hook="Repeat the same topic.",
         segment_action="start",
         segment_phase="hook",
+        segment_promise="Repeat the old result.",
+        new_information="This repeats the just-completed topic.",
     )
 
     decision = runtime.submit_proposal(restart)
@@ -332,6 +339,7 @@ def test_solo_show_segment_progresses_closes_and_replays(tmp_path):
         segment_promise="Reach a provisional answer after testing a counterexample.",
         entry_summary="Nyx is testing whether certainty weakens curiosity.",
         intervention_cue="Offer a counterexample",
+        new_information="Certainty may reduce curiosity before it improves clarity.",
     )
     assert runtime.submit_proposal(start).accepted
     assert complete_beat(runtime, start).accepted
@@ -353,6 +361,7 @@ def test_solo_show_segment_progresses_closes_and_replays(tmp_path):
         segment_phase="challenge",
         segment_promise=start.segment_promise,
         entry_summary="Nyx has made a claim and is now trying to disprove it.",
+        new_information="A strong counterexample can make certainty useful rather than dull.",
     )
     assert runtime.submit_proposal(advance).accepted
     assert complete_beat(runtime, advance).accepted
@@ -373,6 +382,7 @@ def test_solo_show_segment_progresses_closes_and_replays(tmp_path):
         segment_promise=start.segment_promise,
         payoff="Certainty is useful only when it leaves room for revision.",
         payoff_kind="insight",
+        new_information="The conclusion is that revisability matters more than certainty itself.",
     )
     assert runtime.submit_proposal(close).accepted
     assert complete_beat(runtime, close).accepted
@@ -409,6 +419,7 @@ def test_solo_show_rejects_a_beat_for_another_segment(tmp_path):
         segment_action="start",
         segment_phase="hook",
         segment_promise="Finish it.",
+        new_information="The test topic now has one explicit premise.",
     )
     assert runtime.submit_proposal(start).accepted
     assert complete_beat(runtime, start).accepted
@@ -423,13 +434,14 @@ def test_solo_show_rejects_a_beat_for_another_segment(tmp_path):
         segment_id="another-segment",
         segment_action="advance",
         segment_phase="develop",
+        new_information="This beat targets the wrong segment.",
     )
     decision = runtime.submit_proposal(wrong)
     assert not decision.accepted
     assert decision.code == "segment_mismatch"
 
 
-def test_solo_show_policy_requires_close_by_the_fourth_spoken_beat(tmp_path):
+def test_solo_show_policy_requires_close_by_the_sixth_spoken_beat(tmp_path):
     runtime = make_runtime(tmp_path)
     enable_autonomy(runtime)
 
@@ -445,7 +457,8 @@ def test_solo_show_policy_requires_close_by_the_fourth_spoken_beat(tmp_path):
             segment_id=runtime.state.show_segment.segment_id,
             segment_action=action,
             segment_phase=phase,
-            segment_promise="Close by beat four.",
+            segment_promise="Close before the hard limit.",
+            new_information=f"Distinct {phase} information at revision {runtime.state.revision}.",
         )
         decision = runtime.submit_proposal(proposal)
         if decision.accepted:
@@ -455,9 +468,11 @@ def test_solo_show_policy_requires_close_by_the_fourth_spoken_beat(tmp_path):
     assert submit("start", "hook").accepted
     assert submit("advance", "develop").accepted
     assert submit("advance", "challenge").accepted
-    assert runtime.state.show_segment.beat_index == 3
+    assert submit("advance", "rehook").accepted
+    assert submit("advance", "audience_window").accepted
+    assert runtime.state.show_segment.beat_index == 5
 
-    decision = submit("advance", "audience_window")
+    decision = submit("advance", "develop")
     assert not decision.accepted
     assert decision.code == "segment_close_required"
 
@@ -476,6 +491,8 @@ def test_grounded_beats_require_real_accepted_anchor_ids(tmp_path):
         segment_action="start",
         segment_phase="hook",
         content_mode="grounded",
+        segment_promise="Correct the record.",
+        new_information="The correction must be tied to a real live fact.",
     )
     decision = runtime.submit_proposal(missing)
     assert not decision.accepted
@@ -493,6 +510,8 @@ def test_grounded_beats_require_real_accepted_anchor_ids(tmp_path):
         segment_phase="hook",
         content_mode="grounded",
         factual_anchors=["not-an-event"],
+        segment_promise="Correct the record.",
+        new_information="The cited fact is not present in the live record.",
     )
     decision = runtime.submit_proposal(unknown)
     assert not decision.accepted
@@ -517,6 +536,8 @@ def test_grounded_beats_require_real_accepted_anchor_ids(tmp_path):
         content_mode="grounded",
         audience_effect="correct",
         factual_anchors=["viewer-correction"],
+        segment_promise="Replace the false claim with the viewer's correction.",
+        new_information="The viewer explicitly says the claimed event did not exist.",
     )
     assert runtime.submit_proposal(grounded).accepted
     assert runtime.grounding_facts(grounded.factual_anchors) == [
@@ -564,6 +585,8 @@ def test_replacement_commits_only_after_its_spoken_beat(tmp_path):
         hook="Start the old route.",
         segment_action="start",
         segment_phase="hook",
+        segment_promise="Test whether the old route remains useful.",
+        new_information="The old route begins from one testable premise.",
     )
     assert runtime.submit_proposal(start).accepted
     assert complete_beat(runtime, start).accepted
@@ -587,6 +610,8 @@ def test_replacement_commits_only_after_its_spoken_beat(tmp_path):
         replaced_segment_id=start.segment_id,
         audience_effect="redirect",
         factual_anchors=["route-feedback"],
+        segment_promise="Follow the better route to a new result.",
+        new_information="The viewer explicitly asked for a different direction.",
     )
     assert runtime.submit_proposal(replacement).accepted
     assert runtime.state.show_segment.segment_id == start.segment_id
@@ -611,6 +636,8 @@ def test_active_topic_cannot_drift_without_explicit_replacement(tmp_path):
         hook="Open it.",
         segment_action="start",
         segment_phase="hook",
+        segment_promise="Keep one route stable until it closes or is replaced.",
+        new_information="The stable route begins with one explicit question.",
     )
     assert runtime.submit_proposal(start).accepted
     assert complete_beat(runtime, start).accepted
@@ -626,6 +653,7 @@ def test_active_topic_cannot_drift_without_explicit_replacement(tmp_path):
         segment_id=start.segment_id,
         segment_action="advance",
         segment_phase="develop",
+        new_information="The proposal attempts an undeclared topic change.",
     )
     decision = runtime.submit_proposal(drift)
 
@@ -647,6 +675,8 @@ def test_audience_correction_requires_anchor_grounding_and_route_change(tmp_path
         hook="Open the claim.",
         segment_action="start",
         segment_phase="hook",
+        segment_promise="Test the claim against live feedback.",
+        new_information="The claim is now explicit and open to correction.",
     )
     assert runtime.submit_proposal(start).accepted
     assert complete_beat(runtime, start).accepted
@@ -677,6 +707,7 @@ def test_audience_correction_requires_anchor_grounding_and_route_change(tmp_path
         content_mode="grounded",
         audience_effect="redirect",
         factual_anchors=["non-audience-fact"],
+        new_information="A backstage event is falsely attributed to the audience.",
     )
     decision = runtime.submit_proposal(falsely_attributed)
     assert not decision.accepted
@@ -696,6 +727,7 @@ def test_audience_correction_requires_anchor_grounding_and_route_change(tmp_path
         content_mode="opinion",
         audience_effect="correct",
         factual_anchors=["fact-correction"],
+        new_information="The viewer says the current fact is wrong.",
     )
     decision = runtime.submit_proposal(ungrounded)
     assert not decision.accepted
@@ -715,6 +747,7 @@ def test_audience_correction_requires_anchor_grounding_and_route_change(tmp_path
         content_mode="grounded",
         audience_effect="correct",
         factual_anchors=["fact-correction"],
+        new_information="The viewer correction invalidates the current premise.",
     )
     decision = runtime.submit_proposal(stale_advance)
     assert not decision.accepted

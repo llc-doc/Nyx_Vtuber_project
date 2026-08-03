@@ -11,11 +11,11 @@
 |---|---|---|
 | Live OS 基础 | 已实现首版 | `stage_runtime.py` 提供 `PolicyGate`、append-only `EventLog`、纯 `StageReducer`、revision/TTL、事实锚点、决定日志和确定性回放；提案本身不再改变 Topic/段落，只有已播完 beat 才提交舞台事实；仍需崩溃恢复与长时压测 |
 | 稳定人格与演化投影 | 已实现数据边界 | `character_cognition.py` 提供版本化 `CharacterConstitution`、带证据的 `EvolvingSelfModel` 和按角色隔离的跨场 `TopicGraph` 投影；自动反思、跨场证据晋升与回滚 UI 尚未完成 |
-| Nyx Executive → Actor | 已实现可运行闭环 | `nyx_executive.py` 低频生成严格 `StageProposal`；`pipeline.py` 复用原有一次流式 Actor/TTS/动作链路，不增加第二次回复排序 |
+| Nyx Executive → Actor | 已实现可运行闭环 | `nyx_executive.py` 使用紧凑 v3 合同低频生成 `StageProposal`；去除模型侧 intent、priority、分支树和退出条件等重复字段，`pipeline.py` 只向一次流式 Actor 发送当前 beat 所需简报，不增加第二次回复排序 |
 | 脱离逐条问答 | 已实现混合快通道 | 默认 `audience_mode=hybrid`：弹幕在到达时立即成为事实并可停止当前自主音频，随后由 Actor 优先回应；Executive 从共享的近期舞台台词与观众事件决定 `engage/redirect/correct`，可用 `replace` 放弃失效路线。`stage` 保留只观察实验模式，`direct` 保留兼容行为。弹幕簇质量与不同活跃度策略仍需录播盲测 |
 | 操作与安全边界 | 已实现运行时首版 | 本机协议和 QML 可查看状态、开关自主性、冻结/交还发言权、提交可忽略建议和紧急停止；弹幕可完成播放级抢占并取消 DashScope 任务；尚未完成完整预算面板和时间线回放 UI |
 | 表演 Mixer / 轨迹录制 / 双模型迁移 | Motion Deck 0.1 已实现，等待真实模型验收 | 独立桌面插件已具备无动捕 XY 操纵、分轨覆录、非破坏处理、`.vtmotion`、profile、全局热键、localhost API 与 Nyx 安全适配；自动测试通过，仍需真实模型、第二模型、朋友试用和录屏验收，见 [独立动作编程插件设计](design/standalone-motion-authoring-plugin.md) |
-| 零观众节目段落 / 招牌节目 | Solo Show 0.2 已实现，等待真实内容验收 | `ShowSegmentState`、`start/advance/replace/close`、事实类型与锚点、明确 payoff 类型、OBS 文本卡和离线质量分析已接入；完整招牌节目、ReferenceDeck、NarrativeGraph、录播盲测与真实发布验收仍未完成，见 [Solo Show Loop](design/solo-show-loop.md) |
+| 零观众节目段落 / 招牌节目 | Solo Show 0.3 已实现，等待真实内容验收 | `ShowSegmentState`、`start/advance/replace/close`、事实类型与锚点、真实口播摘要/payoff、OBS 文本卡和离线质量分析已接入；完整招牌节目、ReferenceDeck、NarrativeGraph、录播盲测与真实发布验收仍未完成，见 [Solo Show Loop](design/solo-show-loop.md) |
 | ASR、视觉、游戏、多角色与通用插件 | 1.x 保留 | 不阻塞当前单角色自主主持闭环 |
 
 ## 0. 一页结论
@@ -203,18 +203,22 @@ Nyx 的人格必须影响“注意什么、为什么想聊、采取什么立场�
 - 经来源核验的世界信息与参考资料；
 - 当前沉默、身体状态、音乐和节目阶段所产生的转场需要。
 
-每个自主话题提案至少包含：
+当前可运行的 v3 合同不再要求模型预写分支树或复制事务字段。每个自主 beat 只包含：
 
 ```text
 origin              从何产生
 why_nyx_cares       为什么符合 Nyx 的兴趣或性格
-stance              当前倾向；允许保留不确定
-hook                如何自然开场
-possible_branches   观众不同反应下的聊天走向
-exit_condition      何时收束、暂停或放弃
-callback_plan       是否需要在本场或以后回收
+topic               当前稳定话题
+segment_action      start / advance / close / replace
+segment_phase       当前节目阶段
+hook                给 Actor 的本次方向，不是最终台词
+new_information     本次必须新增的内容价值
+content_mode        grounded / opinion / hypothetical
+audience_effect     none / engage / redirect / correct
 factual_anchors     涉及现实事实时的来源
-expected_revision / expires_at / risk / cost
+segment_promise     仅 start / replace
+payoff / payoff_kind 仅 close
+stance / callback_plan 可选
 ```
 
 候选的生成和最终语义选择均由 Nyx 的 LLM 认知完成，而不是由本地关键词或人工排期器决定。本地 `PolicyGate` 只检查陈旧性、安全、权限、预算、事实来源和资源冲突，不替 Nyx 判断“哪个话题更像她”。
@@ -526,7 +530,7 @@ status: candidate / active / paused / resolved / abandoned
 
 1.0 必须先打磨一个 40–60 分钟、与 Nyx 人格高度匹配且能每周重复的招牌节目框架，而不是试图覆盖所有闲聊场景。框架只规定阶段、资源和必须兑现的互动，不规定具体话题和结论。话题、立场、分支与转场优先由 Nyx 自己决定。节目至少包含开场承诺、观众决策、中段变化、一次回调、一次身体/音乐表演和下次直播钩子。
 
-**2026-08-03 实现增量：** 已先落地不依赖观众供给的 `Solo Show Loop 0.1`。每段内容带稳定 ID、观看承诺、节目阶段、随机进入摘要、参与入口与最终兑现；Actor 完成后记录 `show.beat.completed`、`clip.candidate` 和 `show.segment.completed`。这只证明运行协议成立，尚未证明 40–60 分钟招牌节目足够好看。
+**2026-08-04 实现增量：** `Solo Show Loop 0.3` 已改为紧凑 v3 Executive 合同；同一自主台词不再以两类事件重复送回模型，实际播出的台词成为随机进入摘要和最终 payoff。段落通常可自行提前结束，六个 spoken beat 只是防止无界拖延的硬上限。这仍只证明运行协议成立，尚未证明 40–60 分钟招牌节目足够好看。
 
 内容循环：
 

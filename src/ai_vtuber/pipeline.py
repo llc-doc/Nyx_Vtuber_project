@@ -425,35 +425,28 @@ class VtuberPipeline:
 
     def _autonomous_reply_context(self, proposal: StageProposal) -> dict:
         live_state = self._stage_actor_context()
-        live_state["next_beat"] = {
-            "intent": proposal.intent,
-            "origin": proposal.origin,
-            "why_nyx_cares": proposal.why_nyx_cares,
+        next_beat: dict[str, object] = {
             "topic": proposal.topic,
-            "stance": proposal.stance,
-            "possible_branches": list(proposal.possible_branches),
-            "exit_condition": proposal.exit_condition,
-            "callback_plan": proposal.callback_plan,
-            "segment_id": proposal.segment_id,
-            "segment_action": proposal.segment_action,
-            "segment_phase": proposal.segment_phase,
-            "segment_promise": proposal.segment_promise,
-            "entry_summary": proposal.entry_summary,
-            "intervention_cue": proposal.intervention_cue,
-            "payoff": proposal.payoff,
-            "beat_job": proposal.beat_job,
+            "phase": proposal.segment_phase,
+            "direction": proposal.hook,
             "new_information": proposal.new_information,
-            "tension": proposal.tension,
             "delivery_mode": proposal.delivery_mode,
             "content_mode": proposal.content_mode,
             "audience_effect": proposal.audience_effect,
-            "payoff_kind": proposal.payoff_kind,
             "factual_anchors": (
                 self.stage_runtime.grounding_facts(proposal.factual_anchors)
                 if self.stage_runtime is not None
                 else []
             ),
         }
+        if proposal.stance:
+            next_beat["stance"] = proposal.stance
+        if proposal.segment_action in {"start", "replace"}:
+            next_beat["promise"] = proposal.segment_promise
+        if proposal.segment_action == "close":
+            next_beat["payoff"] = proposal.payoff
+            next_beat["payoff_kind"] = proposal.payoff_kind
+        live_state["next_beat"] = next_beat
         recent_stage_dialogue = self._recent_stage_dialogue()
         if recent_stage_dialogue:
             live_state["recent_stage_dialogue"] = recent_stage_dialogue
@@ -463,6 +456,22 @@ class VtuberPipeline:
             "live_state": live_state,
             "turn_kind": "autonomous_stage_beat",
         }
+
+    def _actor_speech_budget(self, actor_origin: str) -> tuple[int, int]:
+        if actor_origin == "nyx_autonomous" and self.stage_runtime is not None:
+            window = self.stage_runtime.snapshot().next_window
+            try:
+                sentences = int(window.get("target_sentences", 2))
+            except (TypeError, ValueError):
+                sentences = 2
+            try:
+                characters = int(window.get("max_output_characters", 90))
+            except (TypeError, ValueError):
+                characters = 90
+            return max(1, min(3, sentences)), max(40, min(160, characters))
+        if actor_origin == "operator":
+            return 2, 96
+        return 2, 72
 
     async def _duck_before_first_audio(self, chunks, enabled: bool):
         """Prepare TTS first, then fade the song immediately before speech."""
@@ -701,7 +710,6 @@ class VtuberPipeline:
             if stop_reason:
                 break
         if protocol_violation:
-            yield SpeechSegment("抱歉，我刚才的回复格式出了点小问题，请再问我一次。")
             if stream_result is not None:
                 stream_result.update(
                     stop_reason="protocol_violation",
@@ -720,10 +728,7 @@ class VtuberPipeline:
         }
         discarded_chars = len(buffer.strip())
         if incomplete_finish and not streamed_parts:
-            fallback = "这个念头刚才没说完整，我换个更短的说法。"
-            streamed_parts.append(fallback)
-            spoken_chars += len(fallback)
-            yield SpeechSegment(fallback)
+            stop_reason = "provider_incomplete"
         if buffer.strip() and not stop_reason and not incomplete_finish:
             segment = buffer.strip()
             safe_markers = list(pending_markers)
@@ -964,18 +969,6 @@ class VtuberPipeline:
                 decision.revision_after,
             )
             if not decision.accepted:
-                continue
-            if proposal.intent == "observe":
-                self._stage_emit(
-                    "nyx.observation.completed",
-                    source="system",
-                    payload={
-                        "proposal_id": proposal.proposal_id,
-                        "why_nyx_cares": proposal.why_nyx_cares,
-                    },
-                    correlation_id=proposal.proposal_id,
-                )
-                self._last_activity = time.monotonic()
                 continue
             turn = AutonomousTurn(proposal, decision.revision_after)
             try:
@@ -1690,6 +1683,9 @@ class VtuberPipeline:
                         first_delta_ms = 0.0
                         first_audio_ms = 0.0
                         stream_result: dict = {}
+                        max_sentences, max_spoken_chars = self._actor_speech_budget(
+                            actor_origin,
+                        )
 
                         reply_text = ""
 
@@ -1711,14 +1707,8 @@ class VtuberPipeline:
                                     if actor_origin == "nyx_autonomous"
                                     else None
                                 ),
-                                max_sentences=(
-                                    2 if actor_origin in {"nyx_autonomous", "operator"} else 2
-                                ),
-                                max_spoken_chars=(
-                                    90 if actor_origin == "nyx_autonomous"
-                                    else 96 if actor_origin == "operator"
-                                    else 72
-                                ),
+                                max_sentences=max_sentences,
+                                max_spoken_chars=max_spoken_chars,
                                 finish_reason_reader=getattr(
                                     self.llm, "last_finish_reason", None,
                                 ),
@@ -1759,6 +1749,46 @@ class VtuberPipeline:
                         )
                         if audio_preempted:
                             stream_result["stop_reason"] = "audience_preempted"
+                        if not response_text and not audio_preempted:
+                            stop_reason = str(
+                                stream_result.get("stop_reason", "empty_response")
+                            )
+                            self.logger.warning(
+                                "ACTOR empty output origin=%s stop=%s finish=%s",
+                                actor_origin,
+                                stop_reason,
+                                stream_result.get("finish_reason", "unknown"),
+                            )
+                            self.outputs.discard_reply(audio_path)
+                            audio_completed = True
+                            stage_decision = self._stage_emit(
+                                "actor.turn.failed",
+                                source="system",
+                                payload={
+                                    "turn_id": actor_turn_id,
+                                    "message_id": message.message_id,
+                                    "origin": actor_origin,
+                                    "proposal_id": (
+                                        autonomous_turn.proposal.proposal_id
+                                        if autonomous_turn is not None
+                                        else ""
+                                    ),
+                                    "error_type": "EmptyActorOutput",
+                                    "error": stop_reason[:120],
+                                    "stream_finish_reason": stream_result.get(
+                                        "finish_reason", "unknown"
+                                    ),
+                                },
+                                correlation_id=actor_turn_id,
+                                priority=50,
+                            )
+                            if stage_decision is not None and not stage_decision.accepted:
+                                raise RuntimeError(
+                                    "stage rejected empty actor output: "
+                                    f"{stage_decision.code}"
+                                )
+                            actor_turn_completed = True
+                            continue
                         total_turn_ms = (time.perf_counter() - turn_started) * 1000
                         self.logger.info("LLM reply=%s", response_text)
                         self.logger.info(
@@ -1861,6 +1891,7 @@ class VtuberPipeline:
                             "content_mode": proposal.content_mode,
                             "audience_effect": proposal.audience_effect,
                             "payoff_kind": proposal.payoff_kind,
+                            "planned_payoff": proposal.payoff,
                             "factual_anchors": list(proposal.factual_anchors),
                             "response_excerpt": response_text[:600],
                         }
@@ -1891,7 +1922,8 @@ class VtuberPipeline:
                                 payload={
                                     "segment_id": proposal.segment_id,
                                     "topic": proposal.topic,
-                                    "payoff": proposal.payoff or response_text[:600],
+                                    "payoff": response_text[:600],
+                                    "planned_payoff": proposal.payoff,
                                     "callback_plan": proposal.callback_plan,
                                     "payoff_kind": proposal.payoff_kind,
                                 },
