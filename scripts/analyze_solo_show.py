@@ -69,6 +69,7 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
     starts: dict[str, dict[str, Any]] = {}
     proposals: dict[str, dict[str, Any]] = {}
     completed: set[str] = set()
+    abandoned: set[str] = set()
     beats: dict[str, list[dict[str, Any]]] = defaultdict(list)
     clip_candidates = 0
     audience_turns = 0
@@ -149,6 +150,9 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
                 starts[segment_id] = merged
                 if action == "replace":
                     segments_replaced += 1
+                    replaced_id = str(merged.get("replaced_segment_id", "")).strip()
+                    if replaced_id:
+                        abandoned.add(replaced_id)
                 topic_key = "".join(str(merged.get("topic", "")).casefold().split())
                 if topic_key and topic_key in completed_topic_keys:
                     repeated_completed_topics += 1
@@ -252,6 +256,8 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
     spoken_turns = audience_turns + autonomous_turns
     timestamps = [float(event.get("created_at", 0.0)) for event in session_events]
     high_similarity_pairs = 0
+    resolved_starts = completed | abandoned
+    completion_denominator = starts.keys() - abandoned
     for previous, current in zip(autonomous_responses, autonomous_responses[1:]):
         left, right = text_tokens(previous), text_tokens(current)
         union = left | right
@@ -262,10 +268,17 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
         "segments_started": len(starts),
         "segments_completed": len(completed & starts.keys()),
         "segment_completion_rate": (
-            round(len(completed & starts.keys()) / len(starts), 3) if starts else 0.0
+            round(len(completed & starts.keys()) / len(completion_denominator), 3)
+            if completion_denominator else 0.0
         ),
-        "unfinished_segment_ids": sorted(starts.keys() - completed),
-        "session_ended_with_open_segment": bool(session_ended and starts.keys() - completed),
+        "segment_resolution_rate": (
+            round(len(resolved_starts & starts.keys()) / len(starts), 3) if starts else 0.0
+        ),
+        "segments_abandoned": len(abandoned & starts.keys()),
+        "unfinished_segment_ids": sorted(starts.keys() - completed - abandoned),
+        "session_ended_with_open_segment": bool(
+            session_ended and starts.keys() - completed - abandoned
+        ),
         "segments_replaced": segments_replaced,
         "beats_completed": len(all_beats),
         "average_beats_per_completed_segment": (

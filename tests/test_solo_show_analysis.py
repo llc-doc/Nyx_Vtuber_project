@@ -83,6 +83,23 @@ def test_solo_show_report_tracks_completion_entry_readiness_and_clips():
 
 def test_report_exposes_grounding_route_change_and_replacement_quality():
     events = [
+        event(
+            "nyx.proposal.accepted",
+            {
+                "segment_action": "start", "segment_id": "segment-1",
+                "topic": "Stale route", "content_mode": "opinion",
+            },
+            created_at=0.1,
+        ),
+        event(
+            "show.beat.completed",
+            {
+                "segment_id": "segment-1", "proposal_id": "nyx.proposal.accepted-0.1",
+                "segment_action": "start", "phase": "hook",
+                "topic": "Stale route", "content_mode": "opinion",
+            },
+            created_at=0.2,
+        ),
         event("audience.message", {"text": "那不是真的"}, created_at=1.0),
         event(
             "nyx.proposal.accepted",
@@ -99,6 +116,7 @@ def test_report_exposes_grounding_route_change_and_replacement_quality():
             {
                 "segment_id": "segment-2", "proposal_id": "nyx.proposal.accepted-1.2",
                 "segment_action": "replace", "phase": "hook",
+                "replaced_segment_id": "segment-1",
                 "topic": "Corrected route", "content_mode": "grounded",
                 "factual_anchors": ["audience.message-1.0"],
             },
@@ -110,6 +128,8 @@ def test_report_exposes_grounding_route_change_and_replacement_quality():
     report = MODULE.analyze(events)
 
     assert report["segments_replaced"] == 1
+    assert report["segments_abandoned"] == 1
+    assert report["unfinished_segment_ids"] == ["segment-2"]
     assert report["audience_corrections"] == 1
     assert report["average_audience_to_route_change_ms"] == 200.0
     assert report["grounded_beats"] == 1
