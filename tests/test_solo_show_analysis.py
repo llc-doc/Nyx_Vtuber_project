@@ -33,7 +33,7 @@ def test_solo_show_report_tracks_completion_entry_readiness_and_clips():
             {
                 "segment_id": "segment-1", "proposal_id": "nyx.proposal.accepted-1.0",
                 "segment_action": "start", "phase": "hook",
-                "entry_summary": "What is happening now", "content_mode": "opinion",
+                "response_excerpt": "What is happening now", "content_mode": "opinion",
             },
             created_at=2.0,
         ),

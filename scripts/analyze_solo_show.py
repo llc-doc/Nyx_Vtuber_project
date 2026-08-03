@@ -253,7 +253,15 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
             accepted_grounding_ids.add(str(event.get("event_id", "")))
 
     all_beats = [beat for segment_beats in beats.values() for beat in segment_beats]
-    entry_ready = sum(bool(str(beat.get("entry_summary", "")).strip()) for beat in all_beats)
+    entry_ready = sum(
+        bool(
+            str(
+                beat.get("response_excerpt", "")
+                or beat.get("entry_summary", "")
+            ).strip()
+        )
+        for beat in all_beats
+    )
     completed_beats = [len(beats.get(segment_id, ())) for segment_id in completed]
     spoken_turns = audience_turns + autonomous_turns
     timestamps = [float(event.get("created_at", 0.0)) for event in session_events]
