@@ -346,6 +346,65 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertNotIn("actions", segments[0].text)
         self.assertNotIn("star_eyes", segments[0].text)
 
+    def test_reserved_closing_tag_split_across_deltas_is_never_spoken(self):
+        parser = ActionMarkerParser()
+        pieces = []
+        for delta in ("一句完整的话。</A", "CT>下一句。"):
+            clean, _ = parser.feed(delta)
+            pieces.append(clean)
+        pieces.append(parser.flush())
+        spoken = "".join(pieces)
+        self.assertEqual(spoken, "一句完整的话。下一句。")
+        self.assertNotIn("ACT", spoken)
+
+    def test_incomplete_provider_finish_discards_unterminated_tail(self):
+        pipeline = VtuberPipeline(
+            None, None, None, self.FakeVTS(), None, Path("output"),
+            logger=logging.getLogger("test_stream"),
+        )
+        parts = []
+        result = {}
+
+        async def llm_stream():
+            yield "第一句完整。第二句被供应商截断"
+
+        async def collect_segments():
+            return [
+                segment async for segment in pipeline._segment_llm_stream(
+                    llm_stream(),
+                    parts,
+                    finish_reason_reader=lambda: "max_output_tokens",
+                    stream_result=result,
+                )
+            ]
+
+        segments = asyncio.run(collect_segments())
+        self.assertEqual([item.text for item in segments], ["第一句完整。"])
+        self.assertEqual("".join(parts), "第一句完整。")
+        self.assertEqual(result["discarded_chars"], len("第二句被供应商截断"))
+
+    def test_audience_interrupt_stops_autonomous_text_on_sentence_boundary(self):
+        pipeline = VtuberPipeline(
+            None, None, None, self.FakeVTS(), None, Path("output"),
+            logger=logging.getLogger("test_stream"),
+        )
+        interrupt = asyncio.Event()
+
+        async def llm_stream():
+            yield "先把这一句说完整。"
+            interrupt.set()
+            yield "这一句不该进入语音。"
+
+        async def collect_segments():
+            return [
+                segment async for segment in pipeline._segment_llm_stream(
+                    llm_stream(), [], interrupt_event=interrupt,
+                )
+            ]
+
+        segments = asyncio.run(collect_segments())
+        self.assertEqual([item.text for item in segments], ["先把这一句说完整。"])
+
 
 if __name__ == "__main__":
     unittest.main()

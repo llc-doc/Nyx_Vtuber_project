@@ -1,7 +1,7 @@
 """Chat ingestion interfaces and a local simulated source."""
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import asyncio
 from collections import deque
 from collections.abc import Sequence
@@ -25,6 +25,7 @@ class ChatMessage:
     user_id: str = ""
     message_id: str = ""
     session_id: str = ""
+    received_at: float = field(default_factory=time.time)
 
     @property
     def owner_id(self) -> str:

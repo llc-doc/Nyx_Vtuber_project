@@ -1,0 +1,503 @@
+import asyncio
+import logging
+
+from ai_vtuber.chat_input import ChatMessage, SimulatedChatInput
+from ai_vtuber.character_cognition import CharacterConstitution
+from ai_vtuber.nyx_executive import AutonomyLoopSettings, NyxExecutive
+from ai_vtuber.pipeline import VtuberPipeline
+from ai_vtuber.stage_runtime import EventLog, JsonlAuditLog, StageRuntime
+
+
+class RecordingLLM:
+    def __init__(self):
+        self.contexts = []
+
+    def set_semantic_actions_enabled(self, enabled):
+        return None
+
+    async def stream_reply(self, message, context):
+        self.contexts.append(context)
+        yield "今晚我想从月亮聊起。"
+
+
+class RecordingTTS:
+    def set_style(self, style):
+        return None
+
+    async def stream_segments(self, segments, path):
+        text = ""
+        async for segment in segments:
+            text += segment.text
+            yield object()
+        path.write_bytes(text.encode("utf-8"))
+
+
+class FakeVTS:
+    async def prepare(self):
+        return None
+
+    def supports_action(self, action):
+        return False
+
+    async def trigger_action(self, action):
+        return None
+
+    async def play_audio_stream(self, chunks, audio, dispatcher):
+        async for _ in chunks:
+            pass
+
+
+class FakeAudio:
+    async def set_song_volume(self, *args):
+        return None
+
+
+class DelayedStopChatInput:
+    def __init__(self, delay_seconds=1.2):
+        self.delay_seconds = delay_seconds
+
+    async def next_message(self):
+        await asyncio.sleep(self.delay_seconds)
+        return None
+
+
+class DynamicPlanningEngine:
+    def __init__(self):
+        self.contexts = []
+
+    async def plan_stage(self, context):
+        self.contexts.append(context)
+        revision = context["stage"]["revision"]
+        return {
+            "decision": "propose",
+            "expected_revision": revision,
+            "intent": "continue_topic",
+            "origin": "character_interest",
+            "why_nyx_cares": "Nyx 自己想理解为什么夜晚让人更愿意说真话",
+            "topic": "夜晚和真实表达",
+            "stance": "夜晚可能让表达更坦率，但这只是当前猜想",
+            "hook": "从夜晚为什么让人更坦率开始自然聊起",
+            "possible_branches": ["观众经历", "相反观点"],
+            "exit_condition": "形成两个方向后选择其一",
+            "callback_plan": "稍后比较开场和结尾的答案",
+            "evidence": ["constitution.interest:夜晚"],
+            "factual_anchors": [],
+            "priority": 0,
+            "interrupt_policy": "when_idle",
+        }
+
+
+class SoloShowPlanningEngine:
+    def __init__(self):
+        self.contexts = []
+
+    async def plan_stage(self, context):
+        self.contexts.append(context)
+        stage = context["stage"]
+        segment = stage.get("show_segment", {})
+        if segment.get("status") == "completed":
+            return {"decision": "wait"}
+        beat = int(segment.get("beat_index", 0))
+        action = "start" if beat == 0 else "advance" if beat == 1 else "close"
+        phase = "hook" if beat == 0 else "challenge" if beat == 1 else "payoff"
+        return {
+            "decision": "propose",
+            "expected_revision": stage["revision"],
+            "intent": "continue_topic" if action != "close" else "transition",
+            "origin": "character_interest" if action == "start" else "active_segment",
+            "why_nyx_cares": "Nyx wants to test one of her own assumptions.",
+            "topic": "Whether a confident answer can remain curious",
+            "stance": "Confidence should stay revisable.",
+            "hook": f"Perform the {phase} beat without waiting for viewers.",
+            "possible_branches": ["test a counterexample", "qualify the claim"],
+            "exit_condition": "Close after the counterexample produces a qualified answer.",
+            "callback_plan": "Remember whether the answer changes later.",
+            "segment_id": str(segment.get("segment_id", "")),
+            "segment_action": action,
+            "segment_phase": phase,
+            "segment_promise": "Test the claim and deliver a qualified answer.",
+            "entry_summary": f"Nyx is at the {phase} stage of testing her claim.",
+            "intervention_cue": "Offer a counterexample",
+            "payoff": "Confidence remains useful only while it can be revised."
+            if action == "close"
+            else "",
+            "evidence": ["constitution.interest:test"],
+            "factual_anchors": [],
+            "priority": 0,
+            "interrupt_policy": "when_idle",
+        }
+
+
+def test_pipeline_records_stage_facts_and_supplies_compact_state(tmp_path):
+    session_id = "stage-pipeline-session"
+    stage = StageRuntime(
+        session_id=session_id,
+        event_log=EventLog(tmp_path / "stage-events.jsonl"),
+        decision_log=JsonlAuditLog(tmp_path / "stage-decisions.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={
+            "goal": "由 Nyx 自主找到今晚的话题",
+            "autonomy_enabled": False,
+        },
+    )
+    llm = RecordingLLM()
+    pipeline = VtuberPipeline(
+        SimulatedChatInput(
+            [
+                ChatMessage(
+                    "观众甲",
+                    "今晚月亮很好看",
+                    platform="simulated",
+                    user_id="viewer-1",
+                    message_id="message-1",
+                    session_id=session_id,
+                )
+            ],
+            delay_seconds=0,
+        ),
+        llm,
+        RecordingTTS(),
+        FakeVTS(),
+        FakeAudio(),
+        tmp_path / "output",
+        session_id=session_id,
+        room_id="room",
+        idle_actions=(),
+        stage_runtime=stage,
+    )
+
+    asyncio.run(pipeline.run())
+
+    events = [event for event, _ in stage.event_log.events(session_id)]
+    assert [event.kind for event in events] == [
+        "session.started",
+        "operator.contract",
+        "audience.message",
+        "actor.turn.started",
+        "actor.turn.completed",
+    ]
+    assert stage.state.floor == "idle"
+    assert stage.state.audience_message_count == 1
+    assert llm.contexts[0]["live_state"]["goal"] == "由 Nyx 自主找到今晚的话题"
+    assert "session_id" not in llm.contexts[0]["live_state"]
+    assert events[-1].payload["response"] == "今晚我想从月亮聊起。"
+
+
+def test_autonomous_proposal_uses_the_existing_one_pass_actor_stream(tmp_path):
+    session_id = "autonomous-pipeline-session"
+    stage = StageRuntime(
+        session_id=session_id,
+        event_log=EventLog(tmp_path / "autonomous-events.jsonl"),
+        decision_log=JsonlAuditLog(tmp_path / "autonomous-decisions.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={"goal": "自主主持", "autonomy_enabled": True},
+    )
+    actor = RecordingLLM()
+    planner = DynamicPlanningEngine()
+    executive = NyxExecutive(
+        planner,
+        stage,
+        CharacterConstitution.from_mapping(
+            {"identity": "Nyx", "interests": ["夜晚"]},
+            profile_id="nyx",
+        ),
+    )
+    pipeline = VtuberPipeline(
+        DelayedStopChatInput(),
+        actor,
+        RecordingTTS(),
+        FakeVTS(),
+        FakeAudio(),
+        tmp_path / "autonomous-output",
+        session_id=session_id,
+        room_id="room",
+        idle_actions=(),
+        stage_runtime=stage,
+        nyx_executive=executive,
+        autonomy_settings=AutonomyLoopSettings(
+            enabled=True,
+            idle_after_seconds=0.0,
+            min_interval_seconds=100.0,
+            max_turns_per_hour=2,
+            max_consecutive_turns=1,
+        ),
+    )
+
+    asyncio.run(pipeline.run())
+
+    assert len(planner.contexts) == 1
+    assert len(actor.contexts) == 1
+    actor_context = actor.contexts[0]
+    assert actor_context["turn_kind"] == "autonomous_stage_beat"
+    assert actor_context["live_state"]["next_beat"]["topic"] == "夜晚和真实表达"
+    assert actor_context["live_state"]["next_beat"]["factual_anchors"] == []
+    assert "hypothetical" in actor_context["live_state"]["next_beat"]["grounding_rule"]
+    events = [event for event, _ in stage.event_log.events(session_id)]
+    assert [event.kind for event in events] == [
+        "session.started",
+        "operator.contract",
+        "nyx.proposal.accepted",
+        "actor.turn.started",
+        "actor.turn.completed",
+        "show.beat.completed",
+        "clip.candidate",
+    ]
+    actor_completed = next(event for event in events if event.kind == "actor.turn.completed")
+    assert actor_completed.payload["origin"] == "nyx_autonomous"
+    assert stage.state.floor == "idle"
+    assert stage.state.show_segment.active
+    assert stage.state.show_segment.phase == "hook"
+    card = (tmp_path / "autonomous-output" / "show_card.txt").read_text(
+        encoding="utf-8"
+    )
+    assert stage.state.show_segment.title in card
+
+
+def test_stage_audience_mode_observes_messages_without_forcing_direct_replies(tmp_path):
+    session_id = "stage-audience-session"
+    stage = StageRuntime(
+        session_id=session_id,
+        event_log=EventLog(tmp_path / "audience-events.jsonl"),
+        decision_log=JsonlAuditLog(tmp_path / "audience-decisions.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={"goal": "让 Nyx 自己选择关注点", "autonomy_enabled": True},
+    )
+    actor = RecordingLLM()
+    executive = NyxExecutive(
+        DynamicPlanningEngine(),
+        stage,
+        CharacterConstitution.from_mapping(
+            {"identity": "Nyx", "interests": ["夜晚"]},
+            profile_id="nyx",
+        ),
+    )
+    pipeline = VtuberPipeline(
+        SimulatedChatInput(
+            [
+                ChatMessage(
+                    "观众甲",
+                    "你觉得今晚应该聊什么？",
+                    platform="simulated",
+                    user_id="viewer-1",
+                    message_id="message-1",
+                    session_id=session_id,
+                )
+            ],
+            delay_seconds=0,
+        ),
+        actor,
+        RecordingTTS(),
+        FakeVTS(),
+        FakeAudio(),
+        tmp_path / "audience-output",
+        session_id=session_id,
+        room_id="room",
+        idle_actions=(),
+        stage_runtime=stage,
+        nyx_executive=executive,
+        autonomy_settings=AutonomyLoopSettings(
+            enabled=True,
+            idle_after_seconds=60.0,
+            min_interval_seconds=60.0,
+            audience_mode="stage",
+        ),
+    )
+
+    asyncio.run(pipeline.run())
+
+    assert actor.contexts == []
+    events = [event for event, _ in stage.event_log.events(session_id)]
+    assert [event.kind for event in events] == [
+        "session.started",
+        "operator.contract",
+        "audience.message",
+    ]
+
+
+def test_zero_audience_pipeline_completes_a_three_beat_solo_show(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="ai_vtuber")
+    session_id = "solo-show-pipeline-session"
+    stage = StageRuntime(
+        session_id=session_id,
+        event_log=EventLog(tmp_path / "solo-show-events.jsonl"),
+        decision_log=JsonlAuditLog(tmp_path / "solo-show-decisions.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={"goal": "Host without audience fuel", "autonomy_enabled": True},
+    )
+    actor = RecordingLLM()
+    planner = SoloShowPlanningEngine()
+    executive = NyxExecutive(
+        planner,
+        stage,
+        CharacterConstitution.from_mapping(
+            {"identity": "Nyx", "interests": ["testing assumptions"]},
+            profile_id="nyx",
+        ),
+    )
+    pipeline = VtuberPipeline(
+        DelayedStopChatInput(delay_seconds=2.8),
+        actor,
+        RecordingTTS(),
+        FakeVTS(),
+        FakeAudio(),
+        tmp_path / "solo-show-output",
+        session_id=session_id,
+        room_id="room",
+        idle_actions=(),
+        stage_runtime=stage,
+        nyx_executive=executive,
+        autonomy_settings=AutonomyLoopSettings(
+            enabled=True,
+            idle_after_seconds=0.0,
+            min_interval_seconds=0.0,
+            max_turns_per_hour=10,
+            max_consecutive_turns=6,
+        ),
+    )
+
+    asyncio.run(pipeline.run())
+
+    assert len(actor.contexts) == 3
+    assert [
+        context["live_state"]["next_beat"]["segment_phase"]
+        for context in actor.contexts
+    ] == ["hook", "challenge", "payoff"]
+    assert stage.state.show_segment.status == "completed"
+    assert stage.state.show_segment.beat_index == 3
+    assert stage.state.show_segment.payoff
+    events = [event for event, _ in stage.event_log.events(session_id)]
+    assert sum(event.kind == "show.beat.completed" for event in events) == 3
+    assert sum(event.kind == "show.segment.completed" for event in events) == 1
+    assert sum(event.kind == "clip.candidate" for event in events) == 3
+    assert "LIVE_RUNTIME_READY stage=True autonomy=True" in caplog.text
+
+
+def test_direct_audience_mode_preserves_legacy_one_message_one_reply(tmp_path):
+    session_id = "direct-audience-session"
+    stage = StageRuntime(
+        session_id=session_id,
+        event_log=EventLog(tmp_path / "direct-events.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={"autonomy_enabled": True},
+    )
+    actor = RecordingLLM()
+    executive = NyxExecutive(
+        DynamicPlanningEngine(),
+        stage,
+        CharacterConstitution.from_mapping({"identity": "Nyx"}, profile_id="nyx"),
+    )
+    pipeline = VtuberPipeline(
+        SimulatedChatInput(
+            [
+                ChatMessage(
+                    "观众甲",
+                    "直接回复兼容测试",
+                    platform="simulated",
+                    user_id="viewer-1",
+                    message_id="message-1",
+                    session_id=session_id,
+                )
+            ],
+            delay_seconds=0,
+        ),
+        actor,
+        RecordingTTS(),
+        FakeVTS(),
+        FakeAudio(),
+        tmp_path / "direct-output",
+        session_id=session_id,
+        room_id="room",
+        idle_actions=(),
+        stage_runtime=stage,
+        nyx_executive=executive,
+        autonomy_settings=AutonomyLoopSettings(
+            enabled=True,
+            idle_after_seconds=60.0,
+            min_interval_seconds=60.0,
+            audience_mode="direct",
+        ),
+    )
+
+    asyncio.run(pipeline.run())
+    assert len(actor.contexts) == 1
+
+
+def test_hybrid_audience_mode_replies_without_waiting_for_executive(tmp_path):
+    session_id = "hybrid-audience-session"
+    stage = StageRuntime(
+        session_id=session_id,
+        event_log=EventLog(tmp_path / "hybrid-events.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={"autonomy_enabled": True},
+    )
+    actor = RecordingLLM()
+    planner = DynamicPlanningEngine()
+    pipeline = VtuberPipeline(
+        SimulatedChatInput(
+            [
+                ChatMessage(
+                    "观众甲",
+                    "这条弹幕应该立刻回复",
+                    platform="simulated",
+                    message_id="hybrid-message-1",
+                    session_id=session_id,
+                )
+            ],
+            delay_seconds=0,
+        ),
+        actor,
+        RecordingTTS(),
+        FakeVTS(),
+        FakeAudio(),
+        tmp_path / "hybrid-output",
+        session_id=session_id,
+        idle_actions=(),
+        stage_runtime=stage,
+        nyx_executive=NyxExecutive(
+            planner,
+            stage,
+            CharacterConstitution.from_mapping({"identity": "Nyx"}, profile_id="nyx"),
+        ),
+        autonomy_settings=AutonomyLoopSettings(
+            enabled=True,
+            idle_after_seconds=60.0,
+            min_interval_seconds=60.0,
+            audience_mode="hybrid",
+        ),
+    )
+
+    asyncio.run(pipeline.run())
+
+    assert len(actor.contexts) == 1
+    assert actor.contexts[0]["turn_kind"] == "audience_message"
+    assert planner.contexts == []
+    events = [event for event, _ in stage.event_log.events(session_id)]
+    assert [event.kind for event in events][-3:] == [
+        "audience.message",
+        "actor.turn.started",
+        "actor.turn.completed",
+    ]

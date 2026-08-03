@@ -24,6 +24,7 @@ class RuntimeControlServer:
         shutdown_callback: Callable[[], Any] | None = None,
         welcome_settings_callback: Callable[[dict[str, Any]], Any] | None = None,
         director_command_callback: Callable[[str, str], Any] | None = None,
+        stage_command_callback: Callable[[str, dict[str, Any]], Any] | None = None,
     ):
         self.audio = audio
         self.host = host
@@ -32,6 +33,7 @@ class RuntimeControlServer:
         self.shutdown_callback = shutdown_callback
         self.welcome_settings_callback = welcome_settings_callback
         self.director_command_callback = director_command_callback
+        self.stage_command_callback = stage_command_callback
         self._server: asyncio.Server | None = None
 
     async def start(self) -> int:
@@ -89,6 +91,29 @@ class RuntimeControlServer:
             if inspect.isawaitable(result):
                 result = await result
             return {"ok": True, "director": result}
+        if command in {
+            "get_stage_status",
+            "set_autonomy",
+            "hold_autonomy",
+            "resume_autonomy",
+            "suggest_topic",
+            "emergency_stop",
+        }:
+            if self.stage_command_callback is None:
+                raise ValueError("stage control is unavailable")
+            if command == "set_autonomy" and not isinstance(request.get("enabled"), bool):
+                raise ValueError("enabled must be a boolean")
+            if command == "suggest_topic":
+                topic = str(request.get("topic", "")).strip()
+                if not topic:
+                    raise ValueError("suggested topic must not be empty")
+                if len(topic) > 200:
+                    raise ValueError("suggested topic must not exceed 200 characters")
+                request = {**request, "topic": topic}
+            result = self.stage_command_callback(command, request)
+            if inspect.isawaitable(result):
+                result = await result
+            return {"ok": True, "stage": result}
         if command == "shutdown":
             if self.shutdown_callback is not None:
                 asyncio.get_running_loop().call_soon(self.shutdown_callback)

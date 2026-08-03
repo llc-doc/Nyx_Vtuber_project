@@ -38,6 +38,10 @@ class VTSController(ABC):
     async def trigger_gesture(self, curve_id: str, scale: float = 1.0) -> None:
         raise RuntimeError(f"VTS gesture is unavailable: {curve_id}")
 
+    async def suspend_natural_motion(self) -> None:
+        """Yield authored motion inputs to an external owner when supported."""
+        return None
+
     async def close(self) -> None:
         """Release controller resources when the runtime stops."""
         return None
@@ -171,14 +175,33 @@ class PyVTSController(VTSController):
         else:
             raise RuntimeError("无法连接 VTube Studio API，请在 VTS 设置中打开 Start API/插件 API") from last_error
         try:
-            await self._vts.request_authenticate_token()
+            await self._vts.request_authenticate_token(force=False)
         except Exception:
             # Existing token is normal; authenticate below will report the real issue if invalid.
             pass
         auth = await self._vts.request_authenticate()
         authenticated = auth if isinstance(auth, bool) else auth.get("data", {}).get("authenticated", False)
         if not authenticated:
-            raise RuntimeError(f"VTube Studio API 授权失败：{auth}")
+            self.logger.warning(
+                "VTS saved authentication token was rejected; requesting authorization once"
+            )
+            try:
+                await self._vts.request_authenticate_token(force=True)
+                auth = await self._vts.request_authenticate()
+                authenticated = (
+                    auth if isinstance(auth, bool)
+                    else auth.get("data", {}).get("authenticated", False)
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    "VTube Studio API 授权失败；刷新授权令牌时出错。"
+                    "请确认 VTS 已开启插件 API，并在授权弹窗中点击“允许”。"
+                ) from exc
+        if not authenticated:
+            raise RuntimeError(
+                "VTube Studio API 授权失败；已尝试刷新授权令牌。"
+                "请在 VTS 的插件授权弹窗中点击“允许”，然后重新开始直播。"
+            )
         self.logger.info("VTS connected and authenticated")
         await self._ensure_mouth_tracking_parameter()
         await self._ensure_natural_tracking_parameters()
@@ -696,6 +719,43 @@ class PyVTSController(VTSController):
                 await asyncio.sleep(1 / max(1.0, self.natural_motion_rate_hz))
         except asyncio.CancelledError:
             raise
+
+    async def suspend_natural_motion(self) -> None:
+        """Stop Nyx motion writes and release their VTS weights to Motion Deck."""
+        if self._natural_motion_task:
+            self._natural_motion_task.cancel()
+            try:
+                await self._natural_motion_task
+            except asyncio.CancelledError:
+                pass
+            self._natural_motion_task = None
+        self._active_gestures.clear()
+        if not self._vts:
+            return
+        parameters = set(self.natural_tracking_parameters)
+        parameters.update(
+            self.natural_motion_parameters[key]
+            for key in ("eye_left", "eye_right", "smile")
+        )
+        async with self._parameter_request_lock:
+            await self._vts.request({
+                "apiName": "VTubeStudioPublicAPI",
+                "apiVersion": "1.0",
+                "requestID": "nyx-yield-motion-deck",
+                "messageType": "InjectParameterDataRequest",
+                "data": {
+                    "faceFound": True,
+                    "mode": "set",
+                    "parameterValues": [
+                        {"id": parameter, "value": 0.0, "weight": 0.0}
+                        for parameter in sorted(parameters)
+                    ],
+                },
+            })
+        self.logger.info(
+            "VTS natural motion suspended; yielded parameters to Motion Deck=%s",
+            sorted(parameters),
+        )
 
     async def close(self) -> None:
         if self._natural_motion_task:

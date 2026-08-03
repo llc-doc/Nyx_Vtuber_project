@@ -5,6 +5,13 @@ contracts.
 
 ## [Unreleased]
 
+- Added a hybrid audience fast lane: viewer messages can enter the existing
+  one-pass Actor stream immediately while Nyx Executive retains ownership of
+  the following topic direction.
+- Added sentence-boundary audience preemption, bounded complete-sentence speech,
+  provider finish-reason auditing, and fail-closed reserved-marker filtering.
+- Added recoverable Executive contract normalization, completed-topic cooldown,
+  distinct phase gates, and live-show latency/safety/repetition metrics.
 - Standardized public repository metadata, documentation, CI, templates, and
   secret-safe examples.
 - Moved live worker composition into the installable package while retaining

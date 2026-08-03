@@ -45,20 +45,76 @@ Copy-Item .env.example .env
   长期记忆；需要排错时可切换到完整原始 JSON；
 - 下播后由 Doubao 2.0 Mini 自动整理本场长期记忆，并提供幂等的手动整理/失败重试按钮；
 - 直播运行期间分别调整 TTS 输出音量和点唱输出音量。点唱主音量与说话时的自动压低增益相互独立。
+- 观察 Nyx 当前舞台发言权与自主性，暂停或恢复新的自主节拍，并在危险时紧急结束运行；
+- 提交明确标记为“外部建议”的灵感。建议进入审计日志，但 Nyx 可以接受、改写或忽略，
+  不会被伪装成她自己的选题决定。
 
 控制台与直播进程之间仅使用 `127.0.0.1` 上的临时端口通信，不对局域网开放。
 
 当前运行链路为：
 
 ```text
-Bilibili / 终端弹幕
-    ↓ 过滤、去重、排队
+Bilibili / 终端弹幕 / 本地操作员事件
+    ↓ PolicyGate → append-only EventLog → StateReducer
+带 revision 的 StageState
+    ↓ 低频 Nyx Executive（自主关注、选题、等待或转场）
+StageProposal（TTL / expected_revision / 动机 / 退出条件）
+    ↓ 同一个一次流式 Actor，不做第二次回复排序
 Doubao / 模拟流式 LLM
     ↓ 句首动作标记
 Aliyun CosyVoice / Kokoro / Local CosyVoice / ElevenLabs / 模拟 TTS
     ↓ PCM 音频 + 动作元数据
 本地播放 + VTube Studio 或模拟控制器
 ```
+
+### Nyx 自主主持模式
+
+自主主持默认需要显式开启，避免第一次部署时意外产生额外云端规划与 TTS 费用：
+
+```dotenv
+NYX_AUTONOMY_ENABLED=1
+NYX_AUTONOMY_IDLE_AFTER_SECONDS=20
+NYX_AUTONOMY_MIN_INTERVAL_SECONDS=45
+NYX_AUTONOMY_MAX_TURNS_PER_HOUR=12
+NYX_AUTONOMY_MAX_CONSECUTIVE_TURNS=2
+```
+
+也可以在开播后从“Nyx 自主性与安全接管”面板开启或暂停，无需重启。角色 profile 的
+`autonomy.audience_mode` 默认使用 `hybrid`：空闲时弹幕直接进入同一条 Actor 流式通道，
+无需等待下一次 Executive beat；Executive 仍会把它作为现场证据，用于自主决定后续话题走向。
+自主发言期间的新弹幕会请求在完整句边界收束，尚未开口的自主 beat 会被取消。
+`stage` 保留为只观察、不逐条回复的实验模式，`direct` 保留旧的一问一答兼容模式；
+Nyx Executive 从人格、开放线程和最近舞台事件中自行决定是否开口及聊天走向。需要回退到
+旧的一问一答行为时，可在 profile 中显式设置为 `direct`。本地只负责事件版本、TTL、来源、
+资源冲突和安全边界，不使用关键词替 Nyx 选择话题。
+
+“冻结新节拍”只阻止后续自主提案，不会伪装成选题；“交还 Nyx”恢复空闲发言权；
+“紧急停止”写入紧急事件后取消直播主任务。已接受舞台事实和所有接受/拒绝决定分别写入：
+
+- `output/logs/stage_events.jsonl`
+- `output/logs/stage_decisions.jsonl`
+
+`StageState` 可以从事件日志确定性重建；TopicGraph 会按角色 profile 从多场事件中恢复，
+没有有效 `session.started → profile_id` 绑定的旧记录不会跨场继承，也不会串入其他角色。
+Actor 只收到去除场次 ID 等本地身份字段后的紧凑状态。
+
+自主主持开启后，Nyx 会把连续发言组织为可回放的节目段落，而不是孤立自言自语。当前 NO.2
+profile 使用面向零观众试播的 6 秒空闲、18 秒最短间隔和最多 6 个连续节拍；这些值会增加云端
+规划与 TTS 消耗，应在首次试播后按实际成本调整。段落状态、观看承诺和随机进入提示会显示在
+控制台，同时写入：
+
+- `output/show_card.txt`：在 OBS 文本源中启用“从文件读取”即可显示；
+- `output/show_card.json`：供后续自定义叠层使用。
+
+场后可运行：
+
+```powershell
+python scripts/analyze_solo_show.py output/logs/stage_events.jsonl
+```
+
+报告会检查未收束段落、弹幕到 Actor/首音频延迟、回复覆盖率、供应商截断、内部标记泄露、
+话题重开、阶段违规、重复度、候选切片和人工干预。完整
+协议及真实验收边界见 [Solo Show Loop](design/solo-show-loop.md)。
 
 项目还包含 SQLite 长期记忆、模型级 VTS 动作映射、自然待机动作和本地/服务化 TTS 测试工具。
 

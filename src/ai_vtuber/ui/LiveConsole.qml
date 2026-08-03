@@ -33,6 +33,14 @@ ApplicationWindow {
     property string toastText: ""
     property string toastKind: "success"
 
+    Timer {
+        interval: 2000
+        repeat: true
+        running: liveBackend.status === "live"
+        triggeredOnStart: true
+        onTriggered: liveBackend.refreshStageStatus()
+    }
+
     component AppText: Text {
         color: window.textPrimary
         font.family: "Microsoft YaHei UI"
@@ -716,17 +724,23 @@ ApplicationWindow {
                         Layout.fillHeight: true
                         ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 9
+                        anchors.margins: 14
+                        spacing: 6
                         RowLayout {
                             Layout.fillWidth: true
                             AppText {
-                                text: "本地导演"
+                                text: "Nyx 自主性与安全接管"
                                 font.pixelSize: 15
                                 font.weight: Font.DemiBold
                             }
                             AppText {
-                                text: directorMode.currentText === "复述"
+                                Layout.maximumWidth: 320
+                                elide: Text.ElideRight
+                                text: liveBackend.nyxActiveTopic.length > 0
+                                      ? ("当前关注：" + liveBackend.nyxActiveTopic)
+                                      : directorMode.currentText === "建议"
+                                      ? "外部灵感，不是节目单；Nyx 可以忽略"
+                                      : directorMode.currentText === "复述"
                                       ? "不经过 LLM，仅合成原文"
                                       : directorMode.currentText === "对话"
                                         ? "作为匿名观众消息公开回应"
@@ -736,9 +750,49 @@ ApplicationWindow {
                             }
                             Item { Layout.fillWidth: true }
                             AppText {
-                                text: liveBackend.status === "live" ? "仅本机 · 已就绪" : "开播后可用"
+                                text: liveBackend.status === "live"
+                                      ? ("舞台：" + liveBackend.stageFloor
+                                         + " · 自主："
+                                         + (liveBackend.nyxAutonomyEnabled ? "开启" : "暂停"))
+                                      : "开播后可用"
                                 font.pixelSize: 10
                                 color: liveBackend.status === "live" ? window.cyan : window.textSecondary
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 7
+                            GlowButton {
+                                text: liveBackend.nyxAutonomyEnabled ? "暂停自主开口" : "开启自主开口"
+                                quiet: true
+                                implicitHeight: 32
+                                Layout.fillWidth: true
+                                enabled: liveBackend.status === "live"
+                                onClicked: liveBackend.setNyxAutonomy(!liveBackend.nyxAutonomyEnabled)
+                            }
+                            GlowButton {
+                                text: "冻结新节拍"
+                                quiet: true
+                                implicitHeight: 32
+                                Layout.fillWidth: true
+                                enabled: liveBackend.status === "live"
+                                onClicked: liveBackend.holdNyxAutonomy()
+                            }
+                            GlowButton {
+                                text: "交还 Nyx"
+                                quiet: true
+                                implicitHeight: 32
+                                Layout.fillWidth: true
+                                enabled: liveBackend.status === "live"
+                                onClicked: liveBackend.resumeNyxAutonomy()
+                            }
+                            GlowButton {
+                                text: "紧急停止"
+                                accent: window.danger
+                                implicitHeight: 32
+                                Layout.fillWidth: true
+                                enabled: liveBackend.status === "live"
+                                onClicked: liveBackend.emergencyStopNyx()
                             }
                         }
                         RowLayout {
@@ -749,7 +803,7 @@ ApplicationWindow {
                                 objectName: "directorMode"
                                 implicitWidth: 112
                                 enabled: liveBackend.status === "live"
-                                model: ["复述", "对话", "提示"]
+                                model: ["建议", "复述", "对话", "提示"]
                             }
                             ModernField {
                                 id: directorInput
@@ -757,7 +811,9 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 enabled: liveBackend.status === "live"
                                 maximumLength: 500
-                                placeholderText: directorMode.currentText === "复述"
+                                placeholderText: directorMode.currentText === "建议"
+                                                 ? "提供一个可被接受、改写或忽略的灵感"
+                                                 : directorMode.currentText === "复述"
                                                  ? "输入要让 VTuber 原样说出的内容"
                                                  : directorMode.currentText === "对话"
                                                    ? "输入一条不会暴露本地身份的模拟弹幕"
@@ -772,17 +828,47 @@ ApplicationWindow {
                                 enabled: liveBackend.status === "live"
                                          && directorInput.text.trim().length > 0
                                 function send() {
-                                    var codes = ["repeat", "dialogue", "instruction"]
-                                    liveBackend.sendDirectorCommand(
-                                            codes[directorMode.currentIndex],
-                                            directorInput.text
-                                        )
+                                    if (directorMode.currentText === "建议") {
+                                        if (liveBackend.suggestNyxTopic(directorInput.text))
+                                            directorInput.clear()
+                                    } else {
+                                        var codes = ["repeat", "dialogue", "instruction"]
+                                        liveBackend.sendDirectorCommand(
+                                                codes[directorMode.currentIndex - 1],
+                                                directorInput.text
+                                            )
+                                    }
                                 }
                                 onClicked: send()
                             }
                         }
                         AppText {
-                            text: "非抢占式队列：等待当前语音结束后执行；三种模式均不写入观众记忆。"
+                            Layout.fillWidth: true
+                            visible: liveBackend.nyxShowSegmentSummary.length > 0
+                            elide: Text.ElideRight
+                            text: "节目段落：" + liveBackend.nyxShowSegmentSummary
+                            font.pixelSize: 10
+                            color: window.cyan
+                        }
+                        AppText {
+                            Layout.fillWidth: true
+                            visible: liveBackend.nyxEntrySummary.length > 0
+                                     || liveBackend.nyxShowPromise.length > 0
+                            elide: Text.ElideRight
+                            text: liveBackend.nyxEntrySummary.length > 0
+                                  ? ("随机进入提示：" + liveBackend.nyxEntrySummary)
+                                  : ("本段承诺：" + liveBackend.nyxShowPromise)
+                            font.pixelSize: 10
+                            color: window.textSecondary
+                        }
+                        AppText {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: liveBackend.nyxInnerDrive.length > 0
+                                  ? ("Nyx 的动机：" + liveBackend.nyxInnerDrive)
+                                  : directorMode.currentText === "建议"
+                                  ? "建议会独立审计，但不会替 Nyx 决定话题；其余模式均不写入观众记忆。"
+                                  : "人工文本是显式覆盖并独立审计；不会伪装成 Nyx 的自主决定。"
                             font.pixelSize: 10
                             color: window.textSecondary
                         }
