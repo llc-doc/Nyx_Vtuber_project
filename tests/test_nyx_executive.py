@@ -115,6 +115,18 @@ def test_executive_authors_and_submits_personality_grounded_topic(tmp_path):
     assert complete_beat(stage, proposal).accepted
     assert stage.state.active_topic == proposal.topic
     assert stage.state.current_stance == proposal.stance
+    accepted_payload = stage.event_log.events(stage.session_id)[-2][0].payload
+    for retired_field in (
+        "possible_branches",
+        "exit_condition",
+        "entry_summary",
+        "intervention_cue",
+        "beat_job",
+        "tension",
+        "evidence",
+        "interrupt_policy",
+    ):
+        assert retired_field not in accepted_payload
     context = engine.contexts[0]
     assert context["character_constitution"]["interests"] == [
         "夜晚",

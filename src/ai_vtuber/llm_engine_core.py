@@ -187,7 +187,7 @@ class DoubaoLLMEngine(LLMEngine):
         "correction is grounded+correct and closes or replaces a stale route. grounded may use "
         "only supplied anchor_id facts; opinion is subjective; hypothetical is visibly imagined. "
         "Never invent telemetry, viewers, visuals, files, memories, possessions, physical acts, "
-        "or audience facts. Return one compact JSON object under 1200 characters, no Markdown, "
+        "or audience facts. Return one compact JSON object under 800 characters, no Markdown, "
         "revision, segment IDs, tool calls, VTS parameters, or scripted final speech."
     )
 

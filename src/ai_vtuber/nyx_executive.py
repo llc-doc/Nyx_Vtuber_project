@@ -344,21 +344,14 @@ class NyxExecutive:
             stance=self._bounded_text(raw.get("stance"), 100),
             topic=topic,
             hook=hook,
-            possible_branches=(),
-            exit_condition=segment_promise or payoff,
             callback_plan=self._bounded_text(raw.get("callback_plan"), 100),
             segment_id=segment_id,
             segment_action=segment_action,
             segment_phase=segment_phase,
             segment_promise=segment_promise or state.show_segment.promise,
-            entry_summary="",
-            intervention_cue="",
             payoff=payoff,
-            beat_job=hook,
             new_information=new_information,
-            tension="",
             delivery_mode=delivery_mode,
-            evidence=(),
             factual_anchors=self._bounded_strings(
                 raw.get("factual_anchors"), self.settings.max_factual_anchors,
             ),
@@ -367,8 +360,6 @@ class NyxExecutive:
             payoff_kind=payoff_kind,
             replaced_segment_id=replaced_segment_id,
             expires_at=time.time() + max(1.0, self.settings.proposal_ttl_seconds),
-            priority=0,
-            interrupt_policy="when_idle",
         )
 
     async def propose_and_submit(self):

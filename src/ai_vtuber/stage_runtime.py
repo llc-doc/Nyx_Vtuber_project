@@ -27,7 +27,6 @@ ALLOWED_PROPOSAL_INTENTS = {
     "poll_result",
     "transition",
 }
-ALLOWED_INTERRUPT_POLICIES = {"never", "when_idle", "replace_lower_priority"}
 ALLOWED_SEGMENT_ACTIONS = {"start", "advance", "close", "replace"}
 ALLOWED_SEGMENT_PHASES = {
     "hook",
@@ -263,27 +262,19 @@ class StageProposal:
                 "stance": self.stance,
                 "topic": self.topic,
                 "hook": self.hook,
-                "possible_branches": list(self.possible_branches),
-                "exit_condition": self.exit_condition,
                 "callback_plan": self.callback_plan,
                 "segment_id": self.segment_id,
                 "segment_action": self.segment_action,
                 "segment_phase": self.segment_phase,
                 "segment_promise": self.segment_promise,
-                "entry_summary": self.entry_summary,
-                "intervention_cue": self.intervention_cue,
                 "payoff": self.payoff,
-                "beat_job": self.beat_job,
                 "new_information": self.new_information,
-                "tension": self.tension,
                 "delivery_mode": self.delivery_mode,
-                "evidence": list(self.evidence),
                 "factual_anchors": list(self.factual_anchors),
                 "content_mode": self.content_mode,
                 "audience_effect": self.audience_effect,
                 "payoff_kind": self.payoff_kind,
                 "replaced_segment_id": self.replaced_segment_id,
-                "interrupt_policy": self.interrupt_policy,
             },
         )
 
@@ -470,9 +461,6 @@ class PolicyGate:
                 return reject("missing_origin", "proposal origin is required")
             if not str(event.payload.get("why_nyx_cares", "")).strip():
                 return reject("missing_motivation", "proposal must explain why Nyx cares")
-            interrupt_policy = str(event.payload.get("interrupt_policy", "")).strip()
-            if interrupt_policy not in ALLOWED_INTERRUPT_POLICIES:
-                return reject("invalid_interrupt_policy", "proposal interrupt policy is unsupported")
             segment_action = str(event.payload.get("segment_action", "")).strip()
             segment_phase = str(event.payload.get("segment_phase", "")).strip()
             if not segment_action:
@@ -490,7 +478,7 @@ class PolicyGate:
                     return reject("missing_topic", "every spoken beat requires a stable topic")
                 missing_beat_fields = [
                     field_name
-                    for field_name in ("beat_job", "new_information", "delivery_mode")
+                    for field_name in ("hook", "new_information", "delivery_mode")
                     if not str(event.payload.get(field_name, "")).strip()
                 ]
                 if missing_beat_fields:
