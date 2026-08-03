@@ -56,6 +56,31 @@ class OutputStorageTests(unittest.TestCase):
             self.assertEqual(records[-1]["user"], "viewer-19")
             self.assertNotEqual(records[0]["user"], "viewer-0")
 
+    def test_show_card_is_obs_readable_and_has_a_json_twin(self):
+        with tempfile.TemporaryDirectory() as folder:
+            storage = OutputStorage(Path(folder))
+            storage.publish_show_card(
+                {
+                    "show_segment": {
+                        "segment_id": "segment-1",
+                        "title": "Nyx 的夜间异常档案",
+                        "promise": "验证一个反例",
+                        "entry_summary": "Nyx 正在挑战自己刚才的判断",
+                        "intervention_cue": "给出反例",
+                        "phase": "challenge",
+                        "beat_index": 3,
+                        "status": "active",
+                    }
+                }
+            )
+
+            card = storage.show_card_text_path.read_text(encoding="utf-8")
+            payload = json.loads(storage.show_card_json_path.read_text(encoding="utf-8"))
+            self.assertIn("Nyx 的夜间异常档案", card)
+            self.assertIn("你可以：给出反例", card)
+            self.assertEqual(payload["phase"], "challenge")
+            self.assertEqual(payload["beat_index"], 3)
+
 
 class PipelineOutputIntegrationTests(unittest.IsolatedAsyncioTestCase):
     class LLM:
@@ -113,7 +138,7 @@ class PipelineOutputIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async def trigger_action(self, action):
             pass
 
-        async def play_audio_stream(self, chunks, audio, dispatcher):
+        async def play_audio_stream(self, chunks, audio, dispatcher, stop_event=None):
             async for _ in chunks:
                 pass
 

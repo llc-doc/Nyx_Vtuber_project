@@ -99,11 +99,20 @@ class Settings:
     idle_timeout_seconds: float = 5.0
     idle_interval_seconds: float = 8.0
     idle_actions: tuple[str, ...] = ()
+    nyx_autonomy_enabled: bool = False
+    nyx_autonomy_idle_after_seconds: float = 20.0
+    nyx_autonomy_min_interval_seconds: float = 45.0
+    nyx_autonomy_max_turns_per_hour: int = 12
+    nyx_autonomy_max_consecutive_turns: int = 2
     singing_enabled: bool = True
     singing_config_path: Path = Path("data/singing/config.json")
     tts_output_volume: float = 1.0
     song_output_volume: float = 1.0
     ui_control_port: int = 0
+    motion_deck_enabled: bool = False
+    motion_deck_runtime_file: Path | None = None
+    motion_deck_base_url: str = ""
+    motion_deck_token: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -209,9 +218,33 @@ class Settings:
             idle_actions=tuple(
                 item.strip() for item in os.getenv("IDLE_ACTIONS", "").split(",") if item.strip()
             ),
+            nyx_autonomy_enabled=os.getenv(
+                "NYX_AUTONOMY_ENABLED", "0",
+            ).strip().lower() in {"1", "true", "yes", "on"},
+            nyx_autonomy_idle_after_seconds=max(
+                3.0, float(os.getenv("NYX_AUTONOMY_IDLE_AFTER_SECONDS", "20")),
+            ),
+            nyx_autonomy_min_interval_seconds=max(
+                5.0, float(os.getenv("NYX_AUTONOMY_MIN_INTERVAL_SECONDS", "45")),
+            ),
+            nyx_autonomy_max_turns_per_hour=max(
+                1, int(os.getenv("NYX_AUTONOMY_MAX_TURNS_PER_HOUR", "12")),
+            ),
+            nyx_autonomy_max_consecutive_turns=max(
+                1, int(os.getenv("NYX_AUTONOMY_MAX_CONSECUTIVE_TURNS", "2")),
+            ),
             singing_enabled=os.getenv("SINGING_ENABLED", "1").lower() not in {"0", "false", "no"},
             singing_config_path=Path(os.getenv("SINGING_CONFIG_PATH", "data/singing/config.json")),
             tts_output_volume=max(0.0, min(1.0, float(os.getenv("TTS_OUTPUT_VOLUME", "1")))),
             song_output_volume=max(0.0, min(1.0, float(os.getenv("SONG_OUTPUT_VOLUME", "1")))),
             ui_control_port=int(os.getenv("UI_CONTROL_PORT", "0")),
+            motion_deck_enabled=os.getenv("MOTION_DECK_ENABLED", "0").strip().lower()
+            in {"1", "true", "yes", "on"},
+            motion_deck_runtime_file=(
+                Path(os.environ["MOTION_DECK_RUNTIME_FILE"])
+                if os.getenv("MOTION_DECK_RUNTIME_FILE", "").strip()
+                else None
+            ),
+            motion_deck_base_url=os.getenv("MOTION_DECK_BASE_URL", "").strip(),
+            motion_deck_token=os.getenv("MOTION_DECK_TOKEN", "").strip(),
         )

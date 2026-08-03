@@ -6,6 +6,7 @@
 - [Configuration](configuration.md): install profiles, providers, environment variables, and private assets.
 - [Operator guide](operator-guide.md): full live-console and production workflow.
 - [English overview](README.en.md): concise English project introduction.
+- [Nyx 1.0 update goals](nyx-1.0-update-goals.md): product target, architecture, roadmap, costs, and acceptance gates.
 
 ## Design
 

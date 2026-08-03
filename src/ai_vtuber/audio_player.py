@@ -16,7 +16,11 @@ class AudioPlayer(ABC):
         """Play or route an audio file."""
 
     @abstractmethod
-    async def play_stream(self, chunks: AsyncIterator) -> None:
+    async def play_stream(
+        self,
+        chunks: AsyncIterator,
+        stop_event: asyncio.Event | None = None,
+    ) -> None:
         """Play PCM16 chunks as they arrive."""
 
     async def play_song(self, audio_path: Path) -> None:
@@ -41,9 +45,19 @@ class SimulatedAudioPlayer(AudioPlayer):
         # The WAV is intentionally left on disk for inspection or later playback.
         return None
 
-    async def play_stream(self, chunks: AsyncIterator) -> None:
-        async for _ in chunks:
-            pass
+    async def play_stream(
+        self,
+        chunks: AsyncIterator,
+        stop_event: asyncio.Event | None = None,
+    ) -> None:
+        try:
+            async for _ in chunks:
+                if stop_event is not None and stop_event.is_set():
+                    break
+        finally:
+            close = getattr(chunks, "aclose", None)
+            if callable(close):
+                await close()
 
 
 class WindowsAudioPlayer(AudioPlayer):
@@ -223,26 +237,40 @@ class WindowsAudioPlayer(AudioPlayer):
 
         await asyncio.to_thread(self._play_to_device, audio_path)
 
-    async def play_stream(self, chunks: AsyncIterator) -> None:
+    async def play_stream(
+        self,
+        chunks: AsyncIterator,
+        stop_event: asyncio.Event | None = None,
+    ) -> None:
         try:
             import sounddevice as sd
         except ImportError as exc:
             raise RuntimeError("流式播放需要安装 sounddevice") from exc
         try:
-            first = await anext(chunks)
-        except StopAsyncIteration:
-            return
-        device = self.device
-        if isinstance(device, str) and device.strip().isdigit():
-            device = int(device.strip())
-        stream = sd.RawOutputStream(
-            samplerate=first.sample_rate, channels=1, dtype="int16", device=device,
-        )
-        self.logger.info("AUDIO streaming device=%s samplerate=%s", device, first.sample_rate)
-        with stream:
-            await asyncio.to_thread(stream.write, self._scale_pcm16(first.pcm16, self._tts_gain))
-            async for chunk in chunks:
-                await asyncio.to_thread(stream.write, self._scale_pcm16(chunk.pcm16, self._tts_gain))
+            try:
+                first = await anext(chunks)
+            except StopAsyncIteration:
+                return
+            if stop_event is not None and stop_event.is_set():
+                return
+            device = self.device
+            if isinstance(device, str) and device.strip().isdigit():
+                device = int(device.strip())
+            stream = sd.RawOutputStream(
+                samplerate=first.sample_rate, channels=1, dtype="int16", device=device,
+            )
+            self.logger.info("AUDIO streaming device=%s samplerate=%s", device, first.sample_rate)
+            with stream:
+                await asyncio.to_thread(stream.write, self._scale_pcm16(first.pcm16, self._tts_gain))
+                async for chunk in chunks:
+                    if stop_event is not None and stop_event.is_set():
+                        self.logger.info("AUDIO streaming stopped by live preemption")
+                        break
+                    await asyncio.to_thread(stream.write, self._scale_pcm16(chunk.pcm16, self._tts_gain))
+        finally:
+            close = getattr(chunks, "aclose", None)
+            if callable(close):
+                await close()
 
     @staticmethod
     def _scale_pcm16(pcm16: bytes, gain: float) -> bytes:

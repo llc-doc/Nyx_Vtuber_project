@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "motion-deck"
+version = "0.1.0"
+description = "Manual motion authoring, hotkey playback, and VTube Studio bridge for Live2D performers"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = [
+  "aiohttp>=3.9,<4",
+  "websockets>=12,<18",
+]
+
+[project.optional-dependencies]
+ui = ["PySide6-Essentials>=6.7,<7"]
+dev = ["pytest>=8,<9", "pytest-asyncio>=0.23,<1", "ruff>=0.12,<1"]
+
+[project.scripts]
+motion-deck = "motiondeck.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+motiondeck = ["ui/*.qml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

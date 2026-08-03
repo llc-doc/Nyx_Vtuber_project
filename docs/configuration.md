@@ -68,6 +68,7 @@ to another paid or local backend.
 | Aliyun TTS | `DASHSCOPE_API_KEY`, `ALIYUN_COSYVOICE_MODEL`, `ALIYUN_COSYVOICE_VOICE`, `ALIYUN_DASHSCOPE_WS_URL` |
 | Bilibili | `BILIBILI_ROOM_ID`, `BILIBILI_SESSDATA`, `BILIBILI_CONFIG_PATH`, `BILIBILI_WELCOME_*` |
 | VTS | `VTS_EXECUTABLE`, `VTS_MODEL_DIR`, `VTS_MODEL_HINT`, `VTS_MODEL_SETTINGS_DIR` |
+| Motion Deck | `MOTION_DECK_ENABLED`, `MOTION_DECK_RUNTIME_FILE`, `MOTION_DECK_BASE_URL`, `MOTION_DECK_TOKEN` |
 | Memory | `MEMORY_DB`, `MEMORY_LLM_*`, `MEMORY_AUTO_MAINTAIN`, `MEMORY_RECENT_DIALOGUE_TURNS`, `MEMORY_RECALL_LIMIT` |
 | Audio | `AUDIO_OUTPUT_DEVICE`, `TTS_OUTPUT_VOLUME`, `SONG_OUTPUT_VOLUME`, `ONNX_PROVIDER` |
 | Local TTS | `LOCAL_TTS_*`, `COSYVOICE_*`, `TTS_SERVICE_HOST`, `TTS_SERVICE_PORT` |
@@ -75,6 +76,11 @@ to another paid or local backend.
 Every supported key and safe default is listed in
 [`.env.example`](../.env.example). `UI_CONTROL_PORT` is runtime-internal and
 should not be set manually.
+
+Motion Deck 默认关闭。启用时先启动独立 Motion Deck，再设置
+`MOTION_DECK_ENABLED=1` 启动 Nyx；同一 Windows 用户会通过
+`%LOCALAPPDATA%\MotionDeck\runtime.json` 自动发现本次启动的回环地址和随机令牌。
+高级 URL/token 覆盖只用于受控调试，不能提交到 Git、日志或共享配置。
 
 ## Private asset layout
 

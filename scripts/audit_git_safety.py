@@ -95,6 +95,11 @@ def main() -> int:
             findings.append(f"private filename selected by Git: {relative}")
             continue
         path = ROOT / relative
+        # ``git ls-files --cached`` includes tracked files intentionally
+        # deleted in the current update. They cannot enter the next commit and
+        # therefore are not publication findings.
+        if not path.exists():
+            continue
         try:
             size = path.stat().st_size
         except OSError as exc:

@@ -12,6 +12,7 @@ import os
 import re
 import logging
 import queue
+import threading
 import time
 from dataclasses import dataclass
 from typing import AsyncIterator
@@ -244,12 +245,16 @@ class AliyunDashScopeTTSEngine(TTSEngine):
         started_at = time.perf_counter()
         first_chunk_logged = False
         segment_queue: queue.Queue[SpeechSegment | None] = queue.Queue()
+        stop_requested = threading.Event()
+        provider_complete_received = False
 
         async def feed_segments() -> None:
             try:
                 async for segment in segments:
                     if segment.text.strip():
                         segment_queue.put(segment)
+            except asyncio.CancelledError:
+                raise
             except BaseException as exc:
                 self._events.put(("error", exc))
             finally:
@@ -261,7 +266,9 @@ class AliyunDashScopeTTSEngine(TTSEngine):
             self._drain_events()
             keepalive = asyncio.create_task(self._keepalive_loop())
             feeder = asyncio.create_task(feed_segments())
-            worker = asyncio.create_task(asyncio.to_thread(self._send_segments, segment_queue))
+            worker = asyncio.create_task(
+                asyncio.to_thread(self._send_segments, segment_queue, stop_requested)
+            )
             pending_markers: list[ActionMarker] = []
             try:
                 while True:
@@ -283,20 +290,29 @@ class AliyunDashScopeTTSEngine(TTSEngine):
                     elif kind == "error":
                         raise value
                     elif kind == "complete":
+                        provider_complete_received = True
                         break
                 await worker
                 await feeder
             finally:
+                stop_requested.set()
+                # Release a worker waiting for the next sentence. The worker
+                # owns the SDK task and cancels it before this turn releases
+                # the shared connection, preventing late PCM from leaking into
+                # the following audience reply.
+                segment_queue.put(None)
                 if not feeder.done():
                     feeder.cancel()
-                if not worker.done():
-                    worker.cancel()
                 keepalive.cancel()
+                if not provider_complete_received and not worker.done():
+                    await asyncio.to_thread(self._cancel_current_stream)
                 for task in (feeder, keepalive):
                     try:
                         await task
                     except asyncio.CancelledError:
                         pass
+                if not worker.done():
+                    await asyncio.shield(worker)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with wave.open(str(output_path), "wb") as audio:
             audio.setnchannels(1)
@@ -353,20 +369,39 @@ class AliyunDashScopeTTSEngine(TTSEngine):
         except BaseException as exc:
             self._events.put(("error", exc))
 
-    def _send_segments(self, segment_queue: queue.Queue[SpeechSegment | None]) -> None:
+    def _cancel_current_stream(self) -> None:
+        """Stop server synthesis before releasing the shared turn connection."""
+        synthesizer = self._synthesizer
+        if synthesizer is None or not getattr(synthesizer, "_is_started", True):
+            return
+        try:
+            synthesizer.streaming_cancel(complete_timeout_millis=1500)
+        except Exception as exc:
+            self.logger.warning("DashScope TTS cancellation did not finish cleanly: %s", exc)
+
+    def _send_segments(
+        self,
+        segment_queue: queue.Queue[SpeechSegment | None],
+        stop_requested: threading.Event | None = None,
+    ) -> None:
+        stop_requested = stop_requested or threading.Event()
         try:
             self._prepare_task()
             if self._synthesizer is not None and hasattr(self._synthesizer, "request"):
                 self._synthesizer.request.instruction = self._instruction_for_model()
             while True:
                 segment = segment_queue.get()
-                if segment is None:
+                if segment is None or stop_requested.is_set():
                     break
                 self._events.put(("markers", segment.markers))
                 self._synthesizer.streaming_call(segment.text)
-            self._synthesizer.streaming_complete()
+            if stop_requested.is_set():
+                self._synthesizer.streaming_cancel(complete_timeout_millis=1500)
+            else:
+                self._synthesizer.streaming_complete()
         except BaseException as exc:
-            self._events.put(("error", exc))
+            if not stop_requested.is_set():
+                self._events.put(("error", exc))
 
     def _prepare_connection_for_turn(self) -> None:
         """Reuse a live socket; allow the SDK to reconnect only between turns."""
