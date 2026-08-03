@@ -235,7 +235,9 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
         elif kind == "nyx.executive.superseded":
             executive_superseded += 1
         elif kind == "nyx.proposal.cancelled":
-            audience_preemptions += int(payload.get("reason") == "audience_preempted")
+            audience_preemptions += int(
+                str(payload.get("reason", "")).startswith("audience_preempted")
+            )
         elif kind == "show.beat.interrupted":
             beats_interrupted += 1
         elif kind == "actor.turn.interrupted":

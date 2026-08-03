@@ -159,7 +159,7 @@ def test_report_exposes_audience_latency_stream_safety_and_preemption():
         ),
         event(
             "nyx.proposal.cancelled",
-            {"reason": "audience_preempted"},
+            {"reason": "audience_preempted_during_playback"},
             created_at=2.1,
         ),
         event(
