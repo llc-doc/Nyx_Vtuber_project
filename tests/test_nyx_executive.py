@@ -439,6 +439,52 @@ def test_executive_targets_and_closes_the_active_solo_show_segment(tmp_path):
     assert close.payoff
 
 
+def test_executive_turns_a_viewer_correction_into_a_grounded_replacement(tmp_path):
+    stage = make_stage(tmp_path)
+    start = StageProposal.create(
+        session_id=stage.session_id,
+        expected_revision=stage.state.revision,
+        intent="continue_topic",
+        origin="character_interest",
+        why_nyx_cares="Nyx wants to test one claim.",
+        topic="The original claim",
+        hook="Open it.",
+        segment_action="start",
+        segment_phase="hook",
+    )
+    assert stage.submit_proposal(start).accepted
+    assert complete_beat(stage, start).accepted
+    assert stage.emit(
+        "audience.message",
+        source="bilibili",
+        event_id="viewer-corrects-claim",
+        payload={"user": "viewer", "text": "这个前提并不存在"},
+    ).accepted
+    result = valid_result(stage.state.revision)
+    result.update(
+        {
+            "origin": "audience_message",
+            "topic": "Why the original premise failed",
+            "segment_action": "replace",
+            "segment_phase": "hook",
+            "segment_promise": "Correct the record and rebuild the question.",
+            "content_mode": "grounded",
+            "audience_effect": "correct",
+            "factual_anchors": ["viewer-corrects-claim"],
+        }
+    )
+    executive = NyxExecutive(RecordingPlanningEngine(result), stage, constitution())
+
+    replacement, decision = asyncio.run(executive.propose_and_submit())
+
+    assert decision.accepted
+    assert replacement.replaced_segment_id == start.segment_id
+    assert replacement.segment_id != start.segment_id
+    assert stage.state.active_topic == start.topic
+    assert complete_beat(stage, replacement).accepted
+    assert stage.state.active_topic == replacement.topic
+
+
 class FakeHTTPResponse:
     def __init__(self, payload):
         self.payload = payload

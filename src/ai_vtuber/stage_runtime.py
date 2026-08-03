@@ -338,6 +338,7 @@ class StageState:
     audience_message_count: int = 0
     recently_completed_topics: tuple[str, ...] = ()
     grounding_anchor_ids: tuple[str, ...] = ()
+    audience_anchor_ids: tuple[str, ...] = ()
     pending_proposal_id: str = ""
     show_segment: ShowSegmentState = field(default_factory=ShowSegmentState)
     next_window: dict[str, Any] = field(default_factory=dict)
@@ -521,6 +522,18 @@ class PolicyGate:
                         "unknown_factual_anchor",
                         "proposal cited an unavailable live-event anchor",
                     )
+                if audience_effect != "none" and not anchors.intersection(
+                    state.audience_anchor_ids
+                ):
+                    return reject(
+                        "missing_audience_anchor",
+                        "audience-influenced content requires an audience event anchor",
+                    )
+                if audience_effect == "correct" and content_mode != "grounded":
+                    return reject(
+                        "correction_must_be_grounded",
+                        "a factual correction must use grounded content",
+                    )
             if segment_action == "start" and state.show_segment.active:
                 return reject("segment_already_active", "close the active show segment before starting another")
             if segment_action in {"start", "replace"} and segment_phase and segment_phase != "hook":
@@ -531,6 +544,13 @@ class PolicyGate:
                 replaced_segment_id = str(event.payload.get("replaced_segment_id", "")).strip()
                 if replaced_segment_id != state.show_segment.segment_id:
                     return reject("segment_mismatch", "replacement does not target the active segment")
+                if topic_key(event.payload.get("topic", "")) == topic_key(
+                    state.show_segment.title
+                ):
+                    return reject(
+                        "replacement_topic_unchanged",
+                        "replacing a route requires a genuinely different topic",
+                    )
             if segment_action == "close" and segment_phase != "payoff":
                 return reject("segment_close_requires_payoff", "closing a segment must deliver its payoff")
             if segment_action == "close":
@@ -554,6 +574,22 @@ class PolicyGate:
                 segment_id = str(event.payload.get("segment_id", "")).strip()
                 if segment_id != state.show_segment.segment_id:
                     return reject("segment_mismatch", "proposal does not target the active show segment")
+                if topic_key(event.payload.get("topic", "")) != topic_key(
+                    state.show_segment.title
+                ):
+                    return reject(
+                        "topic_changed_without_replace",
+                        "advancing or closing must keep the active topic stable",
+                    )
+                if (
+                    str(event.payload.get("audience_effect", "")).strip()
+                    in {"redirect", "correct"}
+                    and segment_action not in {"replace", "close"}
+                ):
+                    return reject(
+                        "audience_route_change_required",
+                        "correction or redirection must close or replace the stale route",
+                    )
                 if segment_phase and segment_phase == state.show_segment.phase:
                     return reject(
                         "repeated_segment_phase",
@@ -613,6 +649,11 @@ class StageReducer:
         if kind in GROUNDING_EVENT_KINDS:
             changes["grounding_anchor_ids"] = self._bounded(
                 (*state.grounding_anchor_ids, event.event_id),
+                24,
+            )
+        if kind == "audience.message":
+            changes["audience_anchor_ids"] = self._bounded(
+                (*state.audience_anchor_ids, event.event_id),
                 24,
             )
 

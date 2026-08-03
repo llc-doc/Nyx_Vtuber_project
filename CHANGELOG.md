@@ -13,6 +13,9 @@ contracts.
 - Made Executive proposals provisional until their audio beat completes; grounded
   claims now require accepted event anchors, while corrections can replace an
   active segment without committing the stale route.
+- Bound audience corrections and redirects to real audience-event anchors;
+  factual corrections must be grounded, and a stale route must close or be
+  replaced instead of drifting topics through an ordinary advance.
 - Shared a compact recent stage transcript between autonomous and audience turns,
   and cancel the active DashScope task when playback is interrupted so late PCM
   cannot leak into the next reply.

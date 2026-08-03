@@ -51,6 +51,9 @@ PolicyGate 会拒绝：
 - 使用错误 `segment_id` 推进其他段落；
 - 未注册的段落动作或阶段。
 - 空 Topic、缺失事实类型、无来源的 grounded 陈述；
+- 用 `advance/close` 悄悄更换当前 Topic，或用相同 Topic 伪装 `replace`；
+- 没有引用实际弹幕事件的纠正/转向，以及未使用 grounded 模式的事实纠正；
+- 观众纠正已使路线失效，却仍以 `advance` 延续旧路线；此时必须 `close` 或 `replace`；
 - 没有具体 payoff 或 payoff 类型的关闭动作。
 
 Executive 输出采用紧凑的条件式 JSON：所有提案只要求基础语义字段；`start` 才需要
@@ -60,6 +63,11 @@ Executive 输出采用紧凑的条件式 JSON：所有提案只要求基础语�
 Markdown 或非法 JSON 会作为可恢复的 `nyx.executive.rejected` 记录；连续两次会进入
 退避窗口。如果请求期间弹幕、接管或其他舞台事件已经改变 revision，旧结果只记录为
 `nyx.executive.superseded`，不会显示成直播故障，也不会执行。
+
+`audience_effect=correct/redirect/engage` 必须引用触发它的 `audience.message`
+事件锚点，不能把模型自称“受观众影响”当作证据。事实纠正必须标记为 `grounded`；若纠正
+推翻了当前路线，Executive 要明确关闭旧段落或创建替换段落。这样观众输入对后续聊天走向
+的影响由 EventLog 和状态迁移证明，而不是只依赖提示词中的一句要求。
 
 EventLog 仍可回放旧记录；新云端输出若缺少 Topic、内容类型、纠错效果或关闭契约会被明确拒绝，不再用旧默认值把不完整语义伪装成可执行计划。
 

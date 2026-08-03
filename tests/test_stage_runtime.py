@@ -567,6 +567,12 @@ def test_replacement_commits_only_after_its_spoken_beat(tmp_path):
     )
     assert runtime.submit_proposal(start).accepted
     assert complete_beat(runtime, start).accepted
+    assert runtime.emit(
+        "audience.message",
+        source="bilibili",
+        event_id="route-feedback",
+        payload={"user": "viewer", "text": "换个方向吧"},
+    ).accepted
 
     replacement = StageProposal.create(
         session_id=runtime.session_id,
@@ -580,6 +586,7 @@ def test_replacement_commits_only_after_its_spoken_beat(tmp_path):
         segment_phase="hook",
         replaced_segment_id=start.segment_id,
         audience_effect="redirect",
+        factual_anchors=["route-feedback"],
     )
     assert runtime.submit_proposal(replacement).accepted
     assert runtime.state.show_segment.segment_id == start.segment_id
@@ -589,3 +596,126 @@ def test_replacement_commits_only_after_its_spoken_beat(tmp_path):
     assert runtime.state.show_segment.segment_id == replacement.segment_id
     assert runtime.state.active_topic == "Better route"
     assert "Old route" in runtime.state.recently_completed_topics
+
+
+def test_active_topic_cannot_drift_without_explicit_replacement(tmp_path):
+    runtime = make_runtime(tmp_path)
+    enable_autonomy(runtime)
+    start = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="character_interest",
+        why_nyx_cares="Start one stable route.",
+        topic="Stable topic",
+        hook="Open it.",
+        segment_action="start",
+        segment_phase="hook",
+    )
+    assert runtime.submit_proposal(start).accepted
+    assert complete_beat(runtime, start).accepted
+
+    drift = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="active_segment",
+        why_nyx_cares="Continue it.",
+        topic="Secretly different topic",
+        hook="Drift without declaring it.",
+        segment_id=start.segment_id,
+        segment_action="advance",
+        segment_phase="develop",
+    )
+    decision = runtime.submit_proposal(drift)
+
+    assert not decision.accepted
+    assert decision.code == "topic_changed_without_replace"
+    assert runtime.state.active_topic == "Stable topic"
+
+
+def test_audience_correction_requires_anchor_grounding_and_route_change(tmp_path):
+    runtime = make_runtime(tmp_path)
+    enable_autonomy(runtime)
+    start = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="character_interest",
+        why_nyx_cares="Start one claim.",
+        topic="Claim under review",
+        hook="Open the claim.",
+        segment_action="start",
+        segment_phase="hook",
+    )
+    assert runtime.submit_proposal(start).accepted
+    assert complete_beat(runtime, start).accepted
+    assert runtime.emit(
+        "audience.message",
+        source="bilibili",
+        event_id="fact-correction",
+        payload={"user": "viewer", "text": "这个事实不对"},
+    ).accepted
+    assert runtime.emit(
+        "performance.completed",
+        source="system",
+        event_id="non-audience-fact",
+        payload={"name": "intro"},
+    ).accepted
+
+    falsely_attributed = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="audience_message",
+        why_nyx_cares="Claim that the audience changed the route.",
+        topic=start.topic,
+        hook="Attribute a backstage event to the viewer.",
+        segment_id=start.segment_id,
+        segment_action="advance",
+        segment_phase="develop",
+        content_mode="grounded",
+        audience_effect="redirect",
+        factual_anchors=["non-audience-fact"],
+    )
+    decision = runtime.submit_proposal(falsely_attributed)
+    assert not decision.accepted
+    assert decision.code == "missing_audience_anchor"
+
+    ungrounded = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="audience_message",
+        why_nyx_cares="Correct the record.",
+        topic=start.topic,
+        hook="Correct it.",
+        segment_id=start.segment_id,
+        segment_action="advance",
+        segment_phase="develop",
+        content_mode="opinion",
+        audience_effect="correct",
+        factual_anchors=["fact-correction"],
+    )
+    decision = runtime.submit_proposal(ungrounded)
+    assert not decision.accepted
+    assert decision.code == "correction_must_be_grounded"
+
+    stale_advance = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="audience_message",
+        why_nyx_cares="Correct the record.",
+        topic=start.topic,
+        hook="Correct it but keep advancing.",
+        segment_id=start.segment_id,
+        segment_action="advance",
+        segment_phase="develop",
+        content_mode="grounded",
+        audience_effect="correct",
+        factual_anchors=["fact-correction"],
+    )
+    decision = runtime.submit_proposal(stale_advance)
+    assert not decision.accepted
+    assert decision.code == "audience_route_change_required"

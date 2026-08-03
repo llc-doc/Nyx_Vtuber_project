@@ -235,7 +235,8 @@ class NyxExecutive:
                     "rule": (
                         "start a self-contained segment when none is active; otherwise "
                         "advance/close the active segment, or replace it when live feedback "
-                        "makes the old route no longer worth finishing"
+                        "makes the old route no longer worth finishing; advance/close keep "
+                        "the exact active topic, and any audience_effect cites its anchor"
                     ),
                 },
                 "length_limits": {
