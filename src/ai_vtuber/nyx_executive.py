@@ -32,10 +32,10 @@ class ExecutiveContractError(ValueError):
 @dataclass(frozen=True)
 class ExecutiveSettings:
     proposal_ttl_seconds: float = 30.0
-    recent_event_limit: int = 24
-    max_branches: int = 4
-    max_evidence: int = 6
-    max_factual_anchors: int = 6
+    recent_event_limit: int = 16
+    max_branches: int = 2
+    max_evidence: int = 2
+    max_factual_anchors: int = 2
 
 
 @dataclass(frozen=True)
@@ -130,6 +130,7 @@ class NyxExecutive:
             "recent_events": self._recent_events(),
             "output_contract": {
                 "decision": "propose or wait",
+                "format": "one compact JSON object; omit empty optional fields",
                 "required_when_propose": [
                     "intent",
                     "origin",
@@ -144,13 +145,16 @@ class NyxExecutive:
                     "required_for_spoken_beats": [
                         "segment_action",
                         "segment_phase",
-                        "segment_promise",
-                        "entry_summary",
                         "beat_job",
                         "new_information",
                         "tension",
                         "delivery_mode",
                     ],
+                    "conditional_fields": {
+                        "start": ["segment_promise"],
+                        "advance": ["segment_id"],
+                        "close": ["segment_id", "payoff"],
+                    },
                     "allowed_actions": sorted(ALLOWED_SEGMENT_ACTIONS),
                     "allowed_phases": sorted(ALLOWED_SEGMENT_PHASES),
                     "max_spoken_beats": MAX_SEGMENT_BEATS,
@@ -166,16 +170,39 @@ class NyxExecutive:
                         "advance or close the exact active segment_id"
                     ),
                 },
+                "length_limits": {
+                    "total_json_characters": 1600,
+                    "topic": 80,
+                    "why_nyx_cares": 120,
+                    "hook": 120,
+                    "beat_job": 100,
+                    "new_information": 140,
+                    "tension": 120,
+                    "segment_promise": 140,
+                    "payoff": 120,
+                    "list_items_each": 120,
+                },
             },
         }
 
     @staticmethod
-    def _bounded_strings(value: Any, limit: int) -> tuple[str, ...]:
+    def _bounded_text(value: Any, limit: int) -> str:
+        text = str(value or "").strip()
+        return text[:max(0, int(limit))]
+
+    @classmethod
+    def _bounded_strings(
+        cls,
+        value: Any,
+        limit: int,
+        *,
+        item_char_limit: int = 120,
+    ) -> tuple[str, ...]:
         if not isinstance(value, list):
             return ()
         result: list[str] = []
         for item in value:
-            text = str(item).strip()
+            text = cls._bounded_text(item, item_char_limit)
             if text and text not in result:
                 result.append(text)
             if len(result) >= limit:
@@ -241,10 +268,10 @@ class NyxExecutive:
         interrupt_policy = str(raw.get("interrupt_policy", "")).strip()
         if interrupt_policy not in ALLOWED_INTERRUPT_POLICIES:
             raise ExecutiveContractError("Nyx Executive returned unsupported interrupt policy")
-        origin = str(raw.get("origin", "")).strip()
-        motivation = str(raw.get("why_nyx_cares", "")).strip()
-        hook = str(raw.get("hook", "")).strip()
-        exit_condition = str(raw.get("exit_condition", "")).strip()
+        origin = self._bounded_text(raw.get("origin"), 40)
+        motivation = self._bounded_text(raw.get("why_nyx_cares"), 120)
+        hook = self._bounded_text(raw.get("hook"), 120)
+        exit_condition = self._bounded_text(raw.get("exit_condition"), 120)
         if not all((origin, motivation, hook, exit_condition)):
             raise ExecutiveContractError("Nyx Executive proposal is missing required semantic fields")
         segment_action = str(raw.get("segment_action", "")).strip()
@@ -280,33 +307,33 @@ class NyxExecutive:
             intent=intent,
             origin=origin,
             why_nyx_cares=motivation,
-            stance=str(raw.get("stance", "")),
-            topic=str(raw.get("topic", "")),
+            stance=self._bounded_text(raw.get("stance"), 100),
+            topic=self._bounded_text(raw.get("topic"), 80),
             hook=hook,
             possible_branches=self._bounded_strings(
                 raw.get("possible_branches"), self.settings.max_branches,
             ),
             exit_condition=exit_condition,
-            callback_plan=str(raw.get("callback_plan", "")),
+            callback_plan=self._bounded_text(raw.get("callback_plan"), 100),
             segment_id=segment_id,
             segment_action=segment_action,
             segment_phase=segment_phase,
             segment_promise=(
-                str(raw.get("segment_promise", "")).strip()
+                self._bounded_text(raw.get("segment_promise"), 140)
                 or (state.show_segment.promise if state.show_segment.active else exit_condition)
             ),
-            entry_summary=str(raw.get("entry_summary", "")).strip() or hook,
-            intervention_cue=str(raw.get("intervention_cue", "")),
-            payoff=str(raw.get("payoff", "")),
-            beat_job=str(raw.get("beat_job", "")).strip() or hook,
+            entry_summary=self._bounded_text(raw.get("entry_summary"), 100) or hook,
+            intervention_cue=self._bounded_text(raw.get("intervention_cue"), 100),
+            payoff=self._bounded_text(raw.get("payoff"), 120),
+            beat_job=self._bounded_text(raw.get("beat_job"), 100) or hook,
             new_information=(
-                str(raw.get("new_information", "")).strip()
-                or str(raw.get("stance", "")).strip()
+                self._bounded_text(raw.get("new_information"), 140)
+                or self._bounded_text(raw.get("stance"), 100)
                 or hook
             ),
-            tension=str(raw.get("tension", "")).strip() or motivation,
+            tension=self._bounded_text(raw.get("tension"), 120) or motivation,
             delivery_mode=(
-                str(raw.get("delivery_mode", "")).strip() or "lively_concise"
+                self._bounded_text(raw.get("delivery_mode"), 40) or "lively_concise"
             ),
             evidence=self._bounded_strings(raw.get("evidence"), self.settings.max_evidence),
             factual_anchors=self._bounded_strings(

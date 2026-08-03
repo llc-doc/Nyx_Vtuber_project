@@ -14,6 +14,8 @@ RESERVED_MARKER_RE = re.compile(
     r"<\s*/?\s*(?:ACT|MOTION|EXP|POSE|PROP|MODE)\b[^>]*>",
     re.IGNORECASE,
 )
+COMPLETE_SPOKEN_END_RE = re.compile(r"[。！？!?…\.][\"”’）】》]*\s*$")
+DANGLING_CLAUSE_END_RE = re.compile(r"[，,；;：:\-—][\"”’）】》]*\s*$")
 
 
 def percentile(values: list[float], fraction: float) -> float:
@@ -80,8 +82,11 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
     audience_first_audio: list[float] = []
     audience_messages = 0
     executive_rejections = 0
+    executive_superseded = 0
+    executive_rejection_codes: Counter[str] = Counter()
     audience_preemptions = 0
     incomplete_streams = 0
+    locally_incomplete_responses = 0
     discarded_stream_characters = 0
     protocol_leaks = 0
     repeated_completed_topics = 0
@@ -137,8 +142,20 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
                 except (TypeError, ValueError):
                     pass
             finish_reason = str(payload.get("stream_finish_reason", "")).casefold()
+            stop_reason = str(payload.get("stream_stop_reason", "")).casefold()
             if finish_reason in {"length", "max_output_tokens", "incomplete", "content_filter"}:
                 incomplete_streams += 1
+            response = str(payload.get("response", "")).strip()
+            if response and (
+                DANGLING_CLAUSE_END_RE.search(response)
+                or (
+                    stop_reason in {
+                        "sentence_budget", "character_budget", "audience_preempted",
+                    }
+                    and not COMPLETE_SPOKEN_END_RE.search(response)
+                )
+            ):
+                locally_incomplete_responses += 1
             try:
                 discarded_stream_characters += int(payload.get("discarded_chars", 0))
             except (TypeError, ValueError):
@@ -153,6 +170,9 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
             failure_reasons[reason] += 1
         elif kind == "nyx.executive.rejected":
             executive_rejections += 1
+            executive_rejection_codes[str(payload.get("code", "unknown"))] += 1
+        elif kind == "nyx.executive.superseded":
+            executive_superseded += 1
         elif kind == "nyx.proposal.cancelled":
             audience_preemptions += int(payload.get("reason") == "audience_preempted")
         elif kind.startswith("operator.") and kind != "operator.contract":
@@ -212,6 +232,8 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
         "executive_proposals_accepted": executive_proposals_accepted,
         "executive_failures": executive_failures,
         "executive_contract_rejections": executive_rejections,
+        "executive_rejection_codes": dict(executive_rejection_codes.most_common()),
+        "executive_superseded": executive_superseded,
         "executive_failure_rate": (
             round(
                 executive_failures
@@ -223,6 +245,7 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
         ),
         "executive_failure_reasons": dict(failure_reasons.most_common()),
         "incomplete_streams": incomplete_streams,
+        "locally_incomplete_responses": locally_incomplete_responses,
         "discarded_stream_characters": discarded_stream_characters,
         "protocol_leaks": protocol_leaks,
         "repeated_completed_topics": repeated_completed_topics,

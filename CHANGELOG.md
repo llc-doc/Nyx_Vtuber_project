@@ -10,8 +10,16 @@ contracts.
   the following topic direction.
 - Added sentence-boundary audience preemption, bounded complete-sentence speech,
   provider finish-reason auditing, and fail-closed reserved-marker filtering.
+- Separated TTS phrase boundaries from true sentence boundaries so commas no
+  longer consume the speech budget or leave a reply hanging mid-clause.
 - Added recoverable Executive contract normalization, completed-topic cooldown,
   distinct phase gates, and live-show latency/safety/repetition metrics.
+- Compact Executive output now has conditional fields and local length limits;
+  truncated/invalid JSON is classified without a traceback storm, repeated
+  output failures back off, and plans overtaken by audience events are audited
+  as superseded rather than runtime failures.
+- Audience Actor requests now receive a small public stage brief instead of
+  private planning motivation, payoff, timestamps, branches, and identifiers.
 - Standardized public repository metadata, documentation, CI, templates, and
   secret-safe examples.
 - Moved live worker composition into the installable package while retaining

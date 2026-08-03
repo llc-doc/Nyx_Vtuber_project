@@ -17,6 +17,36 @@ from typing import AsyncIterator
 from .chat_input import ChatMessage
 
 
+class ExecutiveOutputError(RuntimeError):
+    """Recoverable malformed or incomplete semantic planner output."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        status: str = "",
+        incomplete_reason: str = "",
+        output_chars: int = 0,
+        json_position: int = -1,
+    ):
+        super().__init__(message)
+        self.code = str(code).strip() or "invalid_output"
+        self.status = str(status).strip()
+        self.incomplete_reason = str(incomplete_reason).strip()
+        self.output_chars = max(0, int(output_chars))
+        self.json_position = int(json_position)
+
+    def audit_payload(self) -> dict:
+        return {
+            "code": self.code,
+            "status": self.status,
+            "incomplete_reason": self.incomplete_reason,
+            "output_chars": self.output_chars,
+            "json_position": self.json_position,
+        }
+
+
 class LLMEngine(ABC):
     @abstractmethod
     async def stream_reply(
@@ -171,11 +201,12 @@ class DoubaoLLMEngine(LLMEngine):
         "example or an introspective AI-native observation when no factual anchor exists. "
         "Do not invent real experiences or current facts. Return exactly one JSON "
         "object and no Markdown. Use decision=wait when silence is better. For "
-        "decision=propose include intent, origin, why_nyx_cares, "
-        "topic, stance, hook, possible_branches, exit_condition, callback_plan, "
-        "segment_id, segment_action, segment_phase, segment_promise, entry_summary, "
-        "intervention_cue, payoff, beat_job, new_information, tension, delivery_mode, "
-        "evidence, factual_anchors, priority, and interrupt_policy. The runtime binds "
+        "decision=propose include the six required base fields from output_contract "
+        "and the required spoken-beat fields. Include segment_promise only when starting, "
+        "segment_id when advancing or closing, and payoff when closing. Optional topic, "
+        "stance, branches, callback, entry summary, intervention cue, evidence, factual "
+        "anchors, and priority must be omitted when empty. Keep phrases concise, obey every "
+        "length limit, and keep the whole JSON object under 1600 characters. The runtime binds "
         "the stage revision locally; do not output expected_revision. Use "
         "segment_action=start when no active segment exists; "
         "otherwise copy show_segment.segment_id exactly and choose advance or close. "
@@ -208,6 +239,7 @@ class DoubaoLLMEngine(LLMEngine):
         self.semantic_actions_enabled = False
         self._last_usage: dict = {}
         self._last_executive_usage: dict = {}
+        self._last_executive_meta: dict = {}
         self._last_finish_reason = "unknown"
         self.cache_expire_seconds = max(3600, min(604800, int(cache_expire_seconds)))
         self._prefix_response_id = ""
@@ -419,6 +451,9 @@ class DoubaoLLMEngine(LLMEngine):
     def last_executive_usage(self) -> dict:
         return dict(self._last_executive_usage)
 
+    def last_executive_meta(self) -> dict:
+        return dict(self._last_executive_meta)
+
     def executive_request_preview(self, context: dict) -> dict:
         """Build a separate low-frequency request without changing Actor caching."""
         identity_prompt = (
@@ -447,7 +482,7 @@ class DoubaoLLMEngine(LLMEngine):
                     ),
                 },
             ],
-            "max_output_tokens": 900,
+            "max_output_tokens": 1400,
             "thinking": {"type": self.thinking},
             "stream": False,
         }
@@ -487,6 +522,7 @@ class DoubaoLLMEngine(LLMEngine):
     def _plan_stage_sync(self, context: dict) -> dict | None:
         payload = self.executive_request_preview(context)
         self._last_executive_usage = {}
+        self._last_executive_meta = {}
         try:
             with urllib.request.urlopen(
                 self._request(payload), timeout=self.timeout_seconds,
@@ -501,15 +537,61 @@ class DoubaoLLMEngine(LLMEngine):
         usage = result.get("usage")
         if isinstance(usage, dict):
             self._last_executive_usage = usage
-        text = self._response_text(result)
+        status = str(result.get("status", "")).strip().casefold()
+        incomplete_details = result.get("incomplete_details")
+        incomplete_reason = (
+            str(incomplete_details.get("reason", "")).strip().casefold()
+            if isinstance(incomplete_details, dict)
+            else ""
+        )
+        try:
+            text = self._response_text(result)
+        except RuntimeError as exc:
+            code = "output_truncated" if status == "incomplete" else "missing_output"
+            raise ExecutiveOutputError(
+                "Doubao Executive response did not contain a complete output object",
+                code=code,
+                status=status,
+                incomplete_reason=incomplete_reason,
+            ) from exc
+        self._last_executive_meta = {
+            "status": status,
+            "incomplete_reason": incomplete_reason,
+            "output_chars": len(text),
+        }
+        if status == "incomplete":
+            raise ExecutiveOutputError(
+                "Doubao Executive output was truncated before completion",
+                code="output_truncated",
+                status=status,
+                incomplete_reason=incomplete_reason,
+                output_chars=len(text),
+            )
         if text.startswith("```"):
-            raise RuntimeError("Doubao Executive returned Markdown instead of JSON")
+            raise ExecutiveOutputError(
+                "Doubao Executive returned Markdown instead of JSON",
+                code="markdown_output",
+                status=status,
+                output_chars=len(text),
+            )
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise RuntimeError("Doubao Executive output was not a JSON object") from exc
+            raise ExecutiveOutputError(
+                "Doubao Executive output was not valid JSON",
+                code="invalid_json",
+                status=status,
+                incomplete_reason=incomplete_reason,
+                output_chars=len(text),
+                json_position=exc.pos,
+            ) from exc
         if not isinstance(parsed, dict):
-            raise RuntimeError("Doubao Executive output must be a JSON object")
+            raise ExecutiveOutputError(
+                "Doubao Executive output must be a JSON object",
+                code="non_object_json",
+                status=status,
+                output_chars=len(text),
+            )
         return parsed
 
     async def plan_stage(self, context: dict) -> dict | None:

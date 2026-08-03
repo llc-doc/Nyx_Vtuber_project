@@ -405,6 +405,60 @@ class StreamProtocolTests(unittest.TestCase):
         segments = asyncio.run(collect_segments())
         self.assertEqual([item.text for item in segments], ["先把这一句说完整。"])
 
+    def test_sentence_budget_never_treats_a_comma_as_a_complete_sentence(self):
+        pipeline = VtuberPipeline(
+            None, None, None, self.FakeVTS(), None, Path("output"),
+            logger=logging.getLogger("test_stream"),
+        )
+        parts = []
+        result = {}
+
+        async def llm_stream():
+            yield "对呀！我不用起身摸开关，反而很轻松。第三句不该播出。"
+
+        async def collect_segments():
+            return [
+                segment async for segment in pipeline._segment_llm_stream(
+                    llm_stream(), parts, max_sentences=2, stream_result=result,
+                )
+            ]
+
+        segments = asyncio.run(collect_segments())
+        self.assertEqual(
+            [item.text for item in segments],
+            ["对呀！", "我不用起身摸开关，", "反而很轻松。"],
+        )
+        self.assertEqual("".join(parts), "对呀！我不用起身摸开关，反而很轻松。")
+        self.assertEqual(result["sentence_count"], 2)
+        self.assertEqual(result["stop_reason"], "sentence_budget")
+
+    def test_mid_clause_interrupt_waits_for_the_real_sentence_boundary(self):
+        pipeline = VtuberPipeline(
+            None, None, None, self.FakeVTS(), None, Path("output"),
+            logger=logging.getLogger("test_stream"),
+        )
+        interrupt = asyncio.Event()
+        result = {}
+
+        async def llm_stream():
+            yield "先说到逗号，"
+            interrupt.set()
+            yield "把这句话说完整。下一句不该播出。"
+
+        async def collect_segments():
+            return [
+                segment async for segment in pipeline._segment_llm_stream(
+                    llm_stream(), [], interrupt_event=interrupt, stream_result=result,
+                )
+            ]
+
+        segments = asyncio.run(collect_segments())
+        self.assertEqual(
+            [item.text for item in segments],
+            ["先说到逗号，", "把这句话说完整。"],
+        )
+        self.assertEqual(result["stop_reason"], "audience_preempted")
+
 
 if __name__ == "__main__":
     unittest.main()

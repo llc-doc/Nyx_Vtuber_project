@@ -3,9 +3,10 @@ import logging
 
 from ai_vtuber.chat_input import ChatMessage, SimulatedChatInput
 from ai_vtuber.character_cognition import CharacterConstitution
+from ai_vtuber.llm_engine_core import ExecutiveOutputError
 from ai_vtuber.nyx_executive import AutonomyLoopSettings, NyxExecutive
 from ai_vtuber.pipeline import VtuberPipeline
-from ai_vtuber.stage_runtime import EventLog, JsonlAuditLog, StageRuntime
+from ai_vtuber.stage_runtime import EventLog, JsonlAuditLog, StageProposal, StageRuntime
 
 
 class RecordingLLM:
@@ -59,6 +60,39 @@ class DelayedStopChatInput:
     async def next_message(self):
         await asyncio.sleep(self.delay_seconds)
         return None
+
+
+class DelayedAudienceThenStop:
+    def __init__(self, message):
+        self.message = message
+        self.calls = 0
+
+    async def next_message(self):
+        self.calls += 1
+        if self.calls == 1:
+            await asyncio.sleep(0.55)
+            return self.message
+        await asyncio.sleep(0.45)
+        return None
+
+
+class SlowRecordingLLM(RecordingLLM):
+    async def stream_reply(self, message, context):
+        self.contexts.append(context)
+        await asyncio.sleep(0.25)
+        yield "我先接住这条弹幕。"
+
+
+class InFlightMalformedPlanningEngine:
+    async def plan_stage(self, context):
+        await asyncio.sleep(0.15)
+        raise ExecutiveOutputError(
+            "synthetic truncated output",
+            code="output_truncated",
+            status="incomplete",
+            incomplete_reason="max_output_tokens",
+            output_chars=1599,
+        )
 
 
 class DynamicPlanningEngine:
@@ -182,9 +216,114 @@ def test_pipeline_records_stage_facts_and_supplies_compact_state(tmp_path):
     ]
     assert stage.state.floor == "idle"
     assert stage.state.audience_message_count == 1
-    assert llm.contexts[0]["live_state"]["goal"] == "由 Nyx 自主找到今晚的话题"
-    assert "session_id" not in llm.contexts[0]["live_state"]
+    audience_state = llm.contexts[0]["live_state"]
+    assert audience_state["scene"] == "opening"
+    assert audience_state["audience_messages_seen"] == 1
+    assert "goal" not in audience_state
+    assert "inner_drive" not in audience_state
+    assert "session_id" not in audience_state
     assert events[-1].payload["response"] == "今晚我想从月亮聊起。"
+
+
+def test_audience_context_hides_internal_segment_planning_fields(tmp_path):
+    stage = StageRuntime(
+        session_id="compact-audience",
+        event_log=EventLog(tmp_path / "compact-events.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={"autonomy_enabled": True, "safety": {"verified_facts_required": True}},
+    )
+    proposal = StageProposal.create(
+        session_id=stage.session_id,
+        expected_revision=stage.state.revision,
+        intent="continue_topic",
+        origin="character_interest",
+        why_nyx_cares="private motivation",
+        topic="a compact topic",
+        stance="a compact stance",
+        hook="start the segment",
+        exit_condition="reach the payoff",
+        segment_action="start",
+        segment_phase="hook",
+        segment_promise="private long promise",
+        entry_summary="public entry summary",
+        intervention_cue="private intervention cue",
+        payoff="private payoff",
+        beat_job="introduce the claim",
+        new_information="one new claim",
+        tension="private tension",
+        delivery_mode="punchy_claim",
+        interrupt_policy="when_idle",
+    )
+    assert stage.submit_proposal(proposal).accepted
+    pipeline = VtuberPipeline(
+        None, None, None, FakeVTS(), FakeAudio(), tmp_path / "compact-output",
+        stage_runtime=stage,
+    )
+
+    context = pipeline._audience_actor_context()
+
+    assert context["topic"] == "a compact topic"
+    assert context["safety"] == {"verified_facts_required": True}
+    assert set(context["show_segment"]) == {
+        "title", "phase", "entry_summary", "last_new_information",
+    }
+    encoded = str(context)
+    for private_value in (
+        "private motivation", "private long promise", "private intervention cue",
+        "private payoff", "private tension",
+    ):
+        assert private_value not in encoded
+
+
+def test_inflight_executive_error_is_superseded_by_audience_turn(tmp_path):
+    session_id = "executive-audience-race"
+    stage = StageRuntime(
+        session_id=session_id,
+        event_log=EventLog(tmp_path / "race-events.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={"autonomy_enabled": True},
+    )
+    message = ChatMessage(
+        "观众甲", "先回复我", platform="simulated", message_id="race-message",
+        session_id=session_id,
+    )
+    pipeline = VtuberPipeline(
+        DelayedAudienceThenStop(message),
+        SlowRecordingLLM(),
+        RecordingTTS(),
+        FakeVTS(),
+        FakeAudio(),
+        tmp_path / "race-output",
+        session_id=session_id,
+        idle_actions=(),
+        stage_runtime=stage,
+        nyx_executive=NyxExecutive(
+            InFlightMalformedPlanningEngine(),
+            stage,
+            CharacterConstitution.from_mapping({"identity": "Nyx"}, profile_id="nyx"),
+        ),
+        autonomy_settings=AutonomyLoopSettings(
+            enabled=True,
+            idle_after_seconds=0.0,
+            min_interval_seconds=100.0,
+            max_turns_per_hour=2,
+        ),
+    )
+
+    asyncio.run(pipeline.run())
+
+    kinds = [event.kind for event, _ in stage.event_log.events(session_id)]
+    assert "nyx.executive.superseded" in kinds
+    assert "nyx.executive.failed" not in kinds
+    assert "nyx.executive.rejected" not in kinds
 
 
 def test_autonomous_proposal_uses_the_existing_one_pass_actor_stream(tmp_path):

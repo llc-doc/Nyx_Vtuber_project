@@ -5,7 +5,11 @@ import pytest
 
 from ai_vtuber.character_cognition import CharacterConstitution, CognitionProjection
 from ai_vtuber.nyx_executive import NyxExecutive
-from ai_vtuber.llm_engine_core import DoubaoLLMEngine, SimulatedLLMEngine
+from ai_vtuber.llm_engine_core import (
+    DoubaoLLMEngine,
+    ExecutiveOutputError,
+    SimulatedLLMEngine,
+)
 from ai_vtuber.stage_runtime import EventLog, JsonlAuditLog, StageProposal, StageRuntime
 
 
@@ -428,6 +432,7 @@ def test_doubao_executive_uses_separate_non_streaming_json_request(monkeypatch):
 
     assert planned == result
     assert captured["body"]["stream"] is False
+    assert captured["body"]["max_output_tokens"] == 1400
     assert captured["body"]["input"][1]["content"] == json.dumps(
         context,
         ensure_ascii=False,
@@ -435,3 +440,50 @@ def test_doubao_executive_uses_separate_non_streaming_json_request(monkeypatch):
     )
     assert "ACT:" not in captured["body"]["input"][0]["content"]
     assert engine.last_executive_usage()["output_tokens"] == 80
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_code"),
+    [
+        (
+            {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "output_text": '{"decision":"propose","hook":"cut',
+            },
+            "output_truncated",
+        ),
+        ({"status": "completed", "output_text": '{"decision":}'}, "invalid_json"),
+    ],
+)
+def test_doubao_executive_classifies_recoverable_output_errors(
+    monkeypatch, response, expected_code,
+):
+    engine = DoubaoLLMEngine(
+        "secret", "https://example.invalid/api/v3", "model-id",
+    )
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda request, timeout: FakeHTTPResponse(response),
+    )
+
+    with pytest.raises(ExecutiveOutputError) as captured:
+        asyncio.run(engine.plan_stage({"stage": {"revision": 1}}))
+
+    assert captured.value.code == expected_code
+    assert captured.value.output_chars > 0
+    if expected_code == "invalid_json":
+        assert captured.value.json_position >= 0
+
+
+def test_executive_context_requests_compact_conditional_output(tmp_path):
+    stage = make_stage(tmp_path)
+    executive = NyxExecutive(RecordingPlanningEngine({"decision": "wait"}), stage, constitution())
+
+    contract = executive.context_snapshot()["output_contract"]
+
+    assert contract["format"].startswith("one compact JSON")
+    assert contract["length_limits"]["total_json_characters"] == 1600
+    spoken = contract["solo_show"]
+    assert "segment_promise" not in spoken["required_for_spoken_beats"]
+    assert spoken["conditional_fields"]["close"] == ["segment_id", "payoff"]

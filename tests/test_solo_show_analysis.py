@@ -79,10 +79,11 @@ def test_report_exposes_audience_latency_stream_safety_and_preemption():
             "actor.turn.completed",
             {
                 "origin": "audience",
-                "response": "安全的完整回复。",
+                "response": "对呀！我不用起身摸开关，",
                 "audience_wait_ms": 120.0,
                 "first_audio_ms": 880.0,
                 "stream_finish_reason": "stop",
+                "stream_stop_reason": "sentence_budget",
                 "discarded_chars": 0,
             },
             created_at=2.0,
@@ -94,8 +95,13 @@ def test_report_exposes_audience_latency_stream_safety_and_preemption():
         ),
         event(
             "nyx.executive.rejected",
-            {"reason": "synthetic contract mismatch"},
+            {"reason": "synthetic contract mismatch", "code": "invalid_json"},
             created_at=2.2,
+        ),
+        event(
+            "nyx.executive.superseded",
+            {"code": "stage_changed_during_request"},
+            created_at=2.3,
         ),
     ]
 
@@ -106,5 +112,8 @@ def test_report_exposes_audience_latency_stream_safety_and_preemption():
     assert report["p95_audience_to_first_audio_ms"] == 1000.0
     assert report["audience_preemptions"] == 1
     assert report["executive_contract_rejections"] == 1
+    assert report["executive_rejection_codes"] == {"invalid_json": 1}
+    assert report["executive_superseded"] == 1
     assert report["protocol_leaks"] == 0
     assert report["incomplete_streams"] == 0
+    assert report["locally_incomplete_responses"] == 1

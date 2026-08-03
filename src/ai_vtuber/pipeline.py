@@ -28,7 +28,7 @@ from .idle_performance import (
     IdlePerformancePlanner,
     IdlePerformanceSettings,
 )
-from .llm_engine_core import LLMEngine
+from .llm_engine_core import ExecutiveOutputError, LLMEngine
 from .memory import MemoryStore
 from .motion_deck_client import MotionDeckClient, MotionDeckUnavailable
 from .nyx_executive import (
@@ -60,6 +60,10 @@ class AutonomousTurn:
 
     proposal: StageProposal
     accepted_revision: int
+
+
+TTS_SEGMENT_BOUNDARY_RE = re.compile(r"[，,。！？!?；;\n]")
+SENTENCE_TERMINATOR_RE = re.compile(r"[。！？!?]\s*$")
 
 
 def build_llm_request_inspection(
@@ -158,6 +162,8 @@ class VtuberPipeline:
         self._autonomy_last_audience_count = 0
         self._last_autonomy_attempt = 0.0
         self._last_autonomy_queued = 0.0
+        self._executive_consecutive_rejections = 0
+        self._executive_backoff_until = 0.0
         self._audience_interrupt = asyncio.Event()
         self._active_actor_origin = ""
         self._director_dialogue: deque[dict[str, str]] = deque(
@@ -253,6 +259,85 @@ class VtuberPipeline:
         if self.stage_runtime is None:
             return {}
         return self.stage_runtime.snapshot().actor_context()
+
+    def _audience_actor_context(self) -> dict:
+        """Expose only the live facts needed to answer a viewer promptly."""
+        if self.stage_runtime is None:
+            return {}
+        state = self.stage_runtime.snapshot()
+        context: dict[str, object] = {
+            "scene": state.scene,
+            "energy": state.energy,
+            "autonomy": state.autonomy_enabled,
+            "audience_messages_seen": state.audience_message_count,
+            "audience_turn_rule": (
+                "Answer the viewer first; connect to the current topic only when natural."
+            ),
+        }
+        if state.active_topic:
+            context["topic"] = state.active_topic[:80]
+        if state.current_stance:
+            context["stance"] = state.current_stance[:100]
+        if state.safety:
+            safety = {
+                key: state.safety[key]
+                for key in ("verified_facts_required",)
+                if key in state.safety
+            }
+            if safety:
+                context["safety"] = safety
+        segment = state.show_segment
+        if segment.segment_id:
+            context["show_segment"] = {
+                key: value
+                for key, value in {
+                    "title": segment.title[:80],
+                    "phase": segment.phase,
+                    "entry_summary": segment.entry_summary[:100],
+                    "last_new_information": segment.last_new_information[:140],
+                }.items()
+                if value
+            }
+        return context
+
+    def _executive_request_superseded(self, expected_revision: int) -> bool:
+        return (
+            self.stage_runtime is not None
+            and self.stage_runtime.snapshot().revision != expected_revision
+        )
+
+    def _record_executive_rejection(self) -> None:
+        self._executive_consecutive_rejections += 1
+        if self._executive_consecutive_rejections < 2:
+            return
+        delay = max(60.0, self.autonomy_settings.min_interval_seconds * 3.0)
+        self._executive_backoff_until = time.monotonic() + delay
+        self.logger.warning(
+            "NYX_EXECUTIVE backoff seconds=%.1f consecutive_rejections=%d",
+            delay,
+            self._executive_consecutive_rejections,
+        )
+
+    def _log_executive_usage(self) -> None:
+        if self.nyx_executive is None:
+            return
+        usage_reader = getattr(self.nyx_executive.engine, "last_executive_usage", None)
+        if not callable(usage_reader):
+            return
+        usage = usage_reader()
+        if usage:
+            self.logger.info(
+                "LIVE_INSPECT %s",
+                json.dumps(
+                    {
+                        "event": "nyx_executive_usage",
+                        "session_id": self.session_id,
+                        "usage": usage,
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+            )
 
     async def _motion_deck_trigger(self, asset_id: str, intensity: float = 1.0) -> None:
         """Request one installed semantic asset without exposing parameter writes."""
@@ -508,8 +593,17 @@ class VtuberPipeline:
         speech_started = False
         spoken_chars = 0
         sentence_count = 0
+        segment_count = 0
         stop_reason = ""
+        at_sentence_boundary = True
         async for delta in deltas:
+            if (
+                interrupt_event is not None
+                and interrupt_event.is_set()
+                and at_sentence_boundary
+            ):
+                stop_reason = "audience_preempted"
+                break
             raw_delta = str(delta)
             if not protocol_violation and not speech_started:
                 protocol_probe += raw_delta
@@ -522,24 +616,29 @@ class VtuberPipeline:
             clean_delta, markers = marker_parser.feed(raw_delta)
             if clean_delta.strip() or markers:
                 speech_started = True
+                at_sentence_boundary = False
             pending_markers.extend(markers)
             buffer += clean_delta
             while True:
-                match = re.search(r"[，,。！？!?；;\n]", buffer)
-                if not match:
-                    break
-                segment, buffer = buffer[:match.end()], buffer[match.end():]
-                segment = segment.strip()
-                if not segment:
-                    continue
                 if (
                     interrupt_event is not None
                     and interrupt_event.is_set()
-                    and sentence_count > 0
+                    and at_sentence_boundary
                 ):
-                    buffer = segment + buffer
                     stop_reason = "audience_preempted"
                     break
+                match = TTS_SEGMENT_BOUNDARY_RE.search(buffer)
+                if not match:
+                    break
+                raw_segment, buffer = buffer[:match.end()], buffer[match.end():]
+                is_sentence_end = bool(
+                    SENTENCE_TERMINATOR_RE.search(raw_segment)
+                    or raw_segment.endswith("\n")
+                )
+                segment = raw_segment.strip()
+                if not segment:
+                    at_sentence_boundary = is_sentence_end
+                    continue
                 safe_markers = list(pending_markers)
                 pending_markers.clear()
                 if recorded_actions is not None:
@@ -547,17 +646,21 @@ class VtuberPipeline:
                 self.logger.info("LLM segment chars=%d actions=%s", len(segment), safe_markers)
                 streamed_parts.append(segment)
                 spoken_chars += len(segment)
-                sentence_count += 1
+                segment_count += 1
+                if is_sentence_end:
+                    sentence_count += 1
                 yield SpeechSegment(segment, tuple(safe_markers))
-                if interrupt_event is not None and interrupt_event.is_set():
-                    stop_reason = "audience_preempted"
-                    break
-                if max_sentences and sentence_count >= max_sentences:
-                    stop_reason = "sentence_budget"
-                    break
-                if max_spoken_chars and spoken_chars >= max_spoken_chars:
-                    stop_reason = "character_budget"
-                    break
+                at_sentence_boundary = is_sentence_end
+                if is_sentence_end:
+                    if interrupt_event is not None and interrupt_event.is_set():
+                        stop_reason = "audience_preempted"
+                        break
+                    if max_sentences and sentence_count >= max_sentences:
+                        stop_reason = "sentence_budget"
+                        break
+                    if max_spoken_chars and spoken_chars >= max_spoken_chars:
+                        stop_reason = "character_budget"
+                        break
             if stop_reason:
                 break
         if protocol_violation:
@@ -601,6 +704,7 @@ class VtuberPipeline:
                 discarded_chars=discarded_chars,
                 spoken_chars=spoken_chars,
                 sentence_count=sentence_count,
+                segment_count=segment_count,
             )
         self.logger.info(
             "LLM_STREAM_FINISH reason=%s stop=%s discarded_chars=%d spoken_chars=%d",
@@ -666,6 +770,8 @@ class VtuberPipeline:
                 self._autonomy_last_audience_count = state.audience_message_count
                 self._autonomy_consecutive_turns = 0
             now = time.monotonic()
+            if now < self._executive_backoff_until:
+                continue
             if now - self._last_activity < settings.idle_after_seconds:
                 continue
             if now - self._last_autonomy_attempt < settings.min_interval_seconds:
@@ -681,11 +787,66 @@ class VtuberPipeline:
             if len(self._autonomy_turn_times) >= settings.max_turns_per_hour:
                 continue
             self._last_autonomy_attempt = now
+            attempt_revision = state.revision
             try:
                 proposal = await self.nyx_executive.propose()
             except asyncio.CancelledError:
                 raise
+            except ExecutiveOutputError as exc:
+                self._log_executive_usage()
+                if self._executive_request_superseded(attempt_revision):
+                    current_revision = self.stage_runtime.snapshot().revision
+                    self.logger.info(
+                        "NYX_EXECUTIVE superseded code=%s revision=%d->%d",
+                        exc.code,
+                        attempt_revision,
+                        current_revision,
+                    )
+                    self._stage_emit(
+                        "nyx.executive.superseded",
+                        source="system",
+                        payload={
+                            "code": exc.code,
+                            "request_revision": attempt_revision,
+                            "current_revision": current_revision,
+                        },
+                    )
+                    continue
+                self.logger.warning(
+                    "NYX_EXECUTIVE output rejected code=%s chars=%d position=%d",
+                    exc.code,
+                    exc.output_chars,
+                    exc.json_position,
+                )
+                self._stage_emit(
+                    "nyx.executive.rejected",
+                    source="system",
+                    payload={
+                        "error_type": type(exc).__name__,
+                        "reason": str(exc)[:240],
+                        **exc.audit_payload(),
+                    },
+                )
+                self._record_executive_rejection()
+                continue
             except ExecutiveContractError as exc:
+                if self._executive_request_superseded(attempt_revision):
+                    current_revision = self.stage_runtime.snapshot().revision
+                    self.logger.info(
+                        "NYX_EXECUTIVE superseded contract revision=%d->%d",
+                        attempt_revision,
+                        current_revision,
+                    )
+                    self._stage_emit(
+                        "nyx.executive.superseded",
+                        source="system",
+                        payload={
+                            "code": "contract_after_stage_change",
+                            "request_revision": attempt_revision,
+                            "current_revision": current_revision,
+                        },
+                    )
+                    continue
                 self.logger.warning("NYX_EXECUTIVE proposal rejected: %s", exc)
                 self._stage_emit(
                     "nyx.executive.rejected",
@@ -695,8 +856,28 @@ class VtuberPipeline:
                         "reason": str(exc)[:240],
                     },
                 )
+                self._record_executive_rejection()
                 continue
             except Exception as exc:
+                if self._executive_request_superseded(attempt_revision):
+                    current_revision = self.stage_runtime.snapshot().revision
+                    self.logger.info(
+                        "NYX_EXECUTIVE superseded error=%s revision=%d->%d",
+                        type(exc).__name__,
+                        attempt_revision,
+                        current_revision,
+                    )
+                    self._stage_emit(
+                        "nyx.executive.superseded",
+                        source="system",
+                        payload={
+                            "code": "request_error_after_stage_change",
+                            "error_type": type(exc).__name__,
+                            "request_revision": attempt_revision,
+                            "current_revision": current_revision,
+                        },
+                    )
+                    continue
                 self.logger.exception("NYX_EXECUTIVE planning failed")
                 self._stage_emit(
                     "nyx.executive.failed",
@@ -707,22 +888,26 @@ class VtuberPipeline:
                     },
                 )
                 continue
-            usage_reader = getattr(self.nyx_executive.engine, "last_executive_usage", None)
-            if callable(usage_reader):
-                usage = usage_reader()
-                if usage:
-                    self.logger.info(
-                        "LIVE_INSPECT %s",
-                        json.dumps(
-                            {
-                                "event": "nyx_executive_usage",
-                                "session_id": self.session_id,
-                                "usage": usage,
-                            },
-                            ensure_ascii=False,
-                            separators=(",", ":"),
-                        ),
-                    )
+            self._log_executive_usage()
+            if self._executive_request_superseded(attempt_revision):
+                current_revision = self.stage_runtime.snapshot().revision
+                self.logger.info(
+                    "NYX_EXECUTIVE superseded result revision=%d->%d",
+                    attempt_revision,
+                    current_revision,
+                )
+                self._stage_emit(
+                    "nyx.executive.superseded",
+                    source="system",
+                    payload={
+                        "code": "stage_changed_during_request",
+                        "request_revision": attempt_revision,
+                        "current_revision": current_revision,
+                    },
+                )
+                continue
+            self._executive_consecutive_rejections = 0
+            self._executive_backoff_until = 0.0
             if proposal is None:
                 self.logger.info("NYX_EXECUTIVE decision=wait revision=%d", state.revision)
                 continue
@@ -1399,7 +1584,11 @@ class VtuberPipeline:
                         )
                     if not director_mode and autonomous_turn is None:
                         reply_context.setdefault("turn_kind", "audience_message")
-                    stage_context = self._stage_actor_context()
+                    stage_context = (
+                        self._audience_actor_context()
+                        if not director_mode and autonomous_turn is None
+                        else self._stage_actor_context()
+                    )
                     if stage_context:
                         existing_stage_context = reply_context.get("live_state")
                         if isinstance(existing_stage_context, dict):
