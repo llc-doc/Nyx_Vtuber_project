@@ -14,7 +14,6 @@ from .stage_runtime import (
     ALLOWED_SEGMENT_ACTIONS,
     ALLOWED_SEGMENT_PHASES,
     MAX_SEGMENT_BEATS,
-    StageEvent,
     StageProposal,
     StageRuntime,
     StageState,
