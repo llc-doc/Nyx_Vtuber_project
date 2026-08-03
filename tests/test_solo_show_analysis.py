@@ -23,11 +23,18 @@ def test_solo_show_report_tracks_completion_entry_readiness_and_clips():
     events = [
         event(
             "nyx.proposal.accepted",
-            {"segment_action": "start", "segment_id": "segment-1"},
+            {
+                "segment_action": "start", "segment_id": "segment-1",
+                "topic": "A topic", "content_mode": "opinion",
+            },
         ),
         event(
             "show.beat.completed",
-            {"segment_id": "segment-1", "entry_summary": "What is happening now"},
+            {
+                "segment_id": "segment-1", "proposal_id": "nyx.proposal.accepted-1.0",
+                "segment_action": "start", "phase": "hook",
+                "entry_summary": "What is happening now", "content_mode": "opinion",
+            },
             created_at=2.0,
         ),
         event(
@@ -36,7 +43,11 @@ def test_solo_show_report_tracks_completion_entry_readiness_and_clips():
             created_at=3.0,
         ),
         event("clip.candidate", {"segment_id": "segment-1"}, created_at=4.0),
-        event("show.segment.completed", {"segment_id": "segment-1"}, created_at=5.0),
+        event(
+            "show.segment.completed",
+            {"segment_id": "segment-1", "payoff": "An answer", "payoff_kind": "insight"},
+            created_at=5.0,
+        ),
         event(
             "actor.turn.completed",
             {"origin": "nyx_autonomous", "latency_ms": 1250.0},
@@ -58,7 +69,7 @@ def test_solo_show_report_tracks_completion_entry_readiness_and_clips():
     assert report["average_beats_per_completed_segment"] == 2.0
     assert report["entry_summary_coverage"] == 1.0
     assert report["clip_candidates"] == 1
-    assert report["phase_counts"] == {"unknown": 2}
+    assert report["phase_counts"] == {"hook": 1, "unknown": 1}
     assert report["average_autonomous_turn_latency_ms"] == 1250.0
     assert report["direct_audience_turn_ratio"] == 0.0
     assert report["executive_proposals_accepted"] == 1
@@ -66,6 +77,44 @@ def test_solo_show_report_tracks_completion_entry_readiness_and_clips():
     assert report["executive_failure_rate"] == 0.5
     assert report["executive_failure_reasons"] == {"invalid priority fixture": 1}
     assert report["session_duration_seconds"] == 6.0
+    assert report["empty_topic_proposals"] == 0
+    assert report["payoff_kind_counts"] == {"insight": 1}
+
+
+def test_report_exposes_grounding_route_change_and_replacement_quality():
+    events = [
+        event("audience.message", {"text": "那不是真的"}, created_at=1.0),
+        event(
+            "nyx.proposal.accepted",
+            {
+                "segment_action": "replace", "segment_id": "segment-2",
+                "topic": "Corrected route", "audience_effect": "correct",
+                "content_mode": "grounded",
+                "factual_anchors": ["audience.message-1.0"],
+            },
+            created_at=1.2,
+        ),
+        event(
+            "show.beat.completed",
+            {
+                "segment_id": "segment-2", "proposal_id": "nyx.proposal.accepted-1.2",
+                "segment_action": "replace", "phase": "hook",
+                "topic": "Corrected route", "content_mode": "grounded",
+                "factual_anchors": ["audience.message-1.0"],
+            },
+            created_at=2.0,
+        ),
+        event("show.beat.interrupted", {"segment_id": "segment-2"}, created_at=2.2),
+    ]
+
+    report = MODULE.analyze(events)
+
+    assert report["segments_replaced"] == 1
+    assert report["audience_corrections"] == 1
+    assert report["average_audience_to_route_change_ms"] == 200.0
+    assert report["grounded_beats"] == 1
+    assert report["grounding_violations"] == 0
+    assert report["beats_interrupted"] == 1
 
 
 def test_report_exposes_audience_latency_stream_safety_and_preemption():

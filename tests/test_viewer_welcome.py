@@ -120,7 +120,7 @@ class _VTS:
     async def trigger_action(self, action):
         return None
 
-    async def play_audio_stream(self, chunks, audio, dispatcher):
+    async def play_audio_stream(self, chunks, audio, dispatcher, stop_event=None):
         async for _ in chunks:
             pass
 

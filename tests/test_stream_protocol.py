@@ -3,6 +3,7 @@ import asyncio
 import logging
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 
 from ai_vtuber.action_markers import (
@@ -257,6 +258,41 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertEqual(engine._events.get()[0], "markers")
         self.assertEqual(engine._events.get()[0], "markers")
 
+    def test_dashscope_cancel_discards_unsent_segments(self):
+        class FakeSynthesizer:
+            def __init__(self):
+                self.request = type("Request", (), {})()
+                self.texts = []
+                self.cancelled = False
+                self.completed = False
+
+            def streaming_call(self, text):
+                self.texts.append(text)
+
+            def streaming_complete(self):
+                self.completed = True
+
+            def streaming_cancel(self, complete_timeout_millis):
+                self.cancelled = complete_timeout_millis == 1500
+
+        engine = AliyunDashScopeTTSEngine.__new__(AliyunDashScopeTTSEngine)
+        engine.model = "cosyvoice-v3-flash"
+        engine._style = ""
+        engine._synthesizer = FakeSynthesizer()
+        engine._events = queue.Queue()
+        engine._prepare_task = lambda: None
+        segment_queue = queue.Queue()
+        segment_queue.put(SpeechSegment("这句不应继续发送。", ()))
+        segment_queue.put(None)
+        stop_requested = threading.Event()
+        stop_requested.set()
+
+        engine._send_segments(segment_queue, stop_requested)
+
+        self.assertEqual(engine._synthesizer.texts, [])
+        self.assertTrue(engine._synthesizer.cancelled)
+        self.assertFalse(engine._synthesizer.completed)
+
     def test_real_llm_format_keeps_action_with_matching_audio_segment(self):
         pipeline = VtuberPipeline(
             None, None, None, self.FakeVTS(), None, Path("output"),
@@ -299,7 +335,7 @@ class StreamProtocolTests(unittest.TestCase):
         engine._prepare_connection_for_turn = lambda: None
         engine._drain_events = lambda: []
 
-        def fake_send(segment_queue):
+        def fake_send(segment_queue, stop_requested):
             while True:
                 segment = segment_queue.get()
                 if segment is None:

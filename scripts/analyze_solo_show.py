@@ -67,6 +67,7 @@ def select_session(events: list[dict[str, Any]], session_id: str = "") -> tuple[
 def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any]:
     selected, session_events = select_session(events, session_id)
     starts: dict[str, dict[str, Any]] = {}
+    proposals: dict[str, dict[str, Any]] = {}
     completed: set[str] = set()
     beats: dict[str, list[dict[str, Any]]] = defaultdict(list)
     clip_candidates = 0
@@ -93,6 +94,23 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
     phase_contract_violations = 0
     completed_topic_keys: set[str] = set()
     autonomous_responses: list[str] = []
+    accepted_grounding_ids: set[str] = set()
+    empty_topic_proposals = 0
+    spoken_proposals = 0
+    grounded_beats = 0
+    grounding_violations = 0
+    untyped_content_beats = 0
+    audience_influenced_proposals = 0
+    audience_redirects = 0
+    audience_corrections = 0
+    audience_route_change_latencies: list[float] = []
+    latest_audience_at: float | None = None
+    segments_replaced = 0
+    beats_interrupted = 0
+    actor_turns_interrupted = 0
+    payoff_kinds: Counter[str] = Counter()
+    missing_payoff_contracts = 0
+    session_ended = False
 
     for event in session_events:
         kind = str(event.get("kind", ""))
@@ -101,23 +119,61 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
             payload = {}
         if kind == "nyx.proposal.accepted":
             executive_proposals_accepted += 1
-            if payload.get("segment_action") == "start":
-                segment_id = str(payload.get("segment_id", "") or event.get("event_id", ""))
-                starts[segment_id] = payload
-                topic_key = "".join(str(payload.get("topic", "")).casefold().split())
-                if topic_key and topic_key in completed_topic_keys:
-                    repeated_completed_topics += 1
-                if str(payload.get("segment_phase", "")) != "hook":
-                    phase_contract_violations += 1
+            proposal_id = str(event.get("event_id", ""))
+            proposals[proposal_id] = payload
             action = str(payload.get("segment_action", ""))
             phase = str(payload.get("segment_phase", ""))
+            if action:
+                spoken_proposals += 1
+                empty_topic_proposals += int(not str(payload.get("topic", "")).strip())
+            audience_effect = str(payload.get("audience_effect", "none")).strip()
+            if audience_effect in {"engage", "redirect", "correct"}:
+                audience_influenced_proposals += 1
+                audience_redirects += int(audience_effect == "redirect")
+                audience_corrections += int(audience_effect == "correct")
+                if latest_audience_at is not None:
+                    audience_route_change_latencies.append(
+                        max(0.0, (float(event.get("created_at", 0.0)) - latest_audience_at) * 1000)
+                    )
+                    latest_audience_at = None
             if (action == "close") != (phase == "payoff"):
                 phase_contract_violations += 1
         elif kind == "show.beat.completed":
-            beats[str(payload.get("segment_id", ""))].append(payload)
+            proposal = proposals.get(str(payload.get("proposal_id", "")), {})
+            action = str(payload.get("segment_action", "") or proposal.get("segment_action", ""))
+            segment_id = str(payload.get("segment_id", "") or proposal.get("segment_id", ""))
+            merged = {**proposal, **payload, "segment_action": action, "segment_id": segment_id}
+            beats[segment_id].append(merged)
             phase_counts[str(payload.get("phase", "")) or "unknown"] += 1
+            if action in {"start", "replace"}:
+                starts[segment_id] = merged
+                if action == "replace":
+                    segments_replaced += 1
+                topic_key = "".join(str(merged.get("topic", "")).casefold().split())
+                if topic_key and topic_key in completed_topic_keys:
+                    repeated_completed_topics += 1
+                if str(merged.get("phase", merged.get("segment_phase", ""))) != "hook":
+                    phase_contract_violations += 1
+            content_mode = str(merged.get("content_mode", "")).strip()
+            anchors = {
+                str(item).strip()
+                for item in merged.get("factual_anchors", [])
+                if str(item).strip()
+            } if isinstance(merged.get("factual_anchors"), list) else set()
+            if not content_mode:
+                untyped_content_beats += 1
+            elif content_mode == "grounded":
+                grounded_beats += 1
+                grounding_violations += int(
+                    not anchors or bool(anchors - accepted_grounding_ids)
+                )
         elif kind == "show.segment.completed":
             completed.add(str(payload.get("segment_id", "")))
+            payoff_kind = str(payload.get("payoff_kind", "")).strip() or "missing"
+            payoff_kinds[payoff_kind] += 1
+            missing_payoff_contracts += int(
+                not str(payload.get("payoff", "")).strip() or payoff_kind == "missing"
+            )
             topic_key = "".join(str(payload.get("topic", "")).casefold().split())
             if topic_key:
                 completed_topic_keys.add(topic_key)
@@ -164,6 +220,7 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
                 protocol_leaks += 1
         elif kind == "audience.message":
             audience_messages += 1
+            latest_audience_at = float(event.get("created_at", 0.0))
         elif kind == "nyx.executive.failed":
             executive_failures += 1
             reason = str(payload.get("error", "")).strip() or "unknown"
@@ -175,8 +232,19 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
             executive_superseded += 1
         elif kind == "nyx.proposal.cancelled":
             audience_preemptions += int(payload.get("reason") == "audience_preempted")
+        elif kind == "show.beat.interrupted":
+            beats_interrupted += 1
+        elif kind == "actor.turn.interrupted":
+            actor_turns_interrupted += 1
+        elif kind == "session.ended":
+            session_ended = True
         elif kind.startswith("operator.") and kind != "operator.contract":
             operator_interventions += 1
+        if kind in {
+            "audience.message", "audience.entered", "performance.started",
+            "performance.completed", "song.started", "song.completed",
+        }:
+            accepted_grounding_ids.add(str(event.get("event_id", "")))
 
     all_beats = [beat for segment_beats in beats.values() for beat in segment_beats]
     entry_ready = sum(bool(str(beat.get("entry_summary", "")).strip()) for beat in all_beats)
@@ -197,6 +265,8 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
             round(len(completed & starts.keys()) / len(starts), 3) if starts else 0.0
         ),
         "unfinished_segment_ids": sorted(starts.keys() - completed),
+        "session_ended_with_open_segment": bool(session_ended and starts.keys() - completed),
+        "segments_replaced": segments_replaced,
         "beats_completed": len(all_beats),
         "average_beats_per_completed_segment": (
             round(sum(completed_beats) / len(completed_beats), 2) if completed_beats else 0.0
@@ -228,6 +298,15 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
         ),
         "p95_audience_to_first_audio_ms": percentile(audience_first_audio, 0.95),
         "audience_preemptions": audience_preemptions,
+        "beats_interrupted": beats_interrupted,
+        "actor_turns_interrupted": actor_turns_interrupted,
+        "audience_influenced_proposals": audience_influenced_proposals,
+        "audience_redirects": audience_redirects,
+        "audience_corrections": audience_corrections,
+        "average_audience_to_route_change_ms": (
+            round(sum(audience_route_change_latencies) / len(audience_route_change_latencies), 1)
+            if audience_route_change_latencies else 0.0
+        ),
         "operator_interventions": operator_interventions,
         "executive_proposals_accepted": executive_proposals_accepted,
         "executive_failures": executive_failures,
@@ -250,6 +329,15 @@ def analyze(events: list[dict[str, Any]], session_id: str = "") -> dict[str, Any
         "protocol_leaks": protocol_leaks,
         "repeated_completed_topics": repeated_completed_topics,
         "phase_contract_violations": phase_contract_violations,
+        "empty_topic_proposals": empty_topic_proposals,
+        "empty_topic_rate": (
+            round(empty_topic_proposals / spoken_proposals, 3) if spoken_proposals else 0.0
+        ),
+        "grounded_beats": grounded_beats,
+        "grounding_violations": grounding_violations,
+        "untyped_content_beats": untyped_content_beats,
+        "payoff_kind_counts": dict(payoff_kinds.most_common()),
+        "missing_payoff_contracts": missing_payoff_contracts,
         "high_similarity_autonomous_turn_pairs": high_similarity_pairs,
         "session_duration_seconds": (
             round(max(timestamps) - min(timestamps), 1) if timestamps else 0.0

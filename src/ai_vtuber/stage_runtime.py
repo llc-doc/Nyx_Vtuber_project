@@ -29,7 +29,7 @@ ALLOWED_PROPOSAL_INTENTS = {
     "transition",
 }
 ALLOWED_INTERRUPT_POLICIES = {"never", "when_idle", "replace_lower_priority"}
-ALLOWED_SEGMENT_ACTIONS = {"start", "advance", "close"}
+ALLOWED_SEGMENT_ACTIONS = {"start", "advance", "close", "replace"}
 ALLOWED_SEGMENT_PHASES = {
     "hook",
     "develop",
@@ -39,6 +39,17 @@ ALLOWED_SEGMENT_PHASES = {
     "payoff",
 }
 MAX_SEGMENT_BEATS = 4
+ALLOWED_CONTENT_MODES = {"grounded", "opinion", "hypothetical"}
+ALLOWED_AUDIENCE_EFFECTS = {"none", "engage", "redirect", "correct"}
+ALLOWED_PAYOFF_KINDS = {"insight", "decision", "reveal", "result", "callback"}
+GROUNDING_EVENT_KINDS = {
+    "audience.message",
+    "audience.entered",
+    "performance.started",
+    "performance.completed",
+    "song.started",
+    "song.completed",
+}
 
 
 def _utc_iso(timestamp: float | None = None) -> str:
@@ -149,6 +160,10 @@ class StageProposal:
     delivery_mode: str = "lively_concise"
     evidence: tuple[str, ...] = ()
     factual_anchors: tuple[str, ...] = ()
+    content_mode: str = "opinion"
+    audience_effect: str = "none"
+    payoff_kind: str = ""
+    replaced_segment_id: str = ""
     expires_at: float = 0.0
     priority: int = 0
     interrupt_policy: str = "when_idle"
@@ -181,6 +196,10 @@ class StageProposal:
         delivery_mode: str = "lively_concise",
         evidence: Iterable[str] = (),
         factual_anchors: Iterable[str] = (),
+        content_mode: str = "opinion",
+        audience_effect: str = "none",
+        payoff_kind: str = "",
+        replaced_segment_id: str = "",
         expires_at: float | None = None,
         ttl_seconds: float = 30.0,
         priority: int = 0,
@@ -191,7 +210,7 @@ class StageProposal:
         resolved_proposal_id = str(proposal_id or uuid4().hex)
         normalized_segment_action = str(segment_action).strip()
         resolved_segment_id = str(segment_id).strip()
-        if normalized_segment_action == "start" and not resolved_segment_id:
+        if normalized_segment_action in {"start", "replace"} and not resolved_segment_id:
             resolved_segment_id = resolved_proposal_id
         return cls(
             proposal_id=resolved_proposal_id,
@@ -223,6 +242,10 @@ class StageProposal:
             delivery_mode=str(delivery_mode).strip() or "lively_concise",
             evidence=tuple(str(item).strip() for item in evidence if str(item).strip()),
             factual_anchors=tuple(str(item).strip() for item in factual_anchors if str(item).strip()),
+            content_mode=str(content_mode).strip().casefold(),
+            audience_effect=str(audience_effect).strip().casefold(),
+            payoff_kind=str(payoff_kind).strip().casefold(),
+            replaced_segment_id=str(replaced_segment_id).strip(),
             expires_at=float(expiry),
             priority=int(priority),
             interrupt_policy=str(interrupt_policy).strip(),
@@ -261,6 +284,10 @@ class StageProposal:
                 "delivery_mode": self.delivery_mode,
                 "evidence": list(self.evidence),
                 "factual_anchors": list(self.factual_anchors),
+                "content_mode": self.content_mode,
+                "audience_effect": self.audience_effect,
+                "payoff_kind": self.payoff_kind,
+                "replaced_segment_id": self.replaced_segment_id,
                 "interrupt_policy": self.interrupt_policy,
             },
         )
@@ -278,6 +305,7 @@ class ShowSegmentState:
     entry_summary: str = ""
     intervention_cue: str = ""
     payoff: str = ""
+    payoff_kind: str = ""
     last_new_information: str = ""
     status: str = "inactive"
     started_at: float = 0.0
@@ -309,6 +337,8 @@ class StageState:
     autonomy_enabled: bool = False
     audience_message_count: int = 0
     recently_completed_topics: tuple[str, ...] = ()
+    grounding_anchor_ids: tuple[str, ...] = ()
+    pending_proposal_id: str = ""
     show_segment: ShowSegmentState = field(default_factory=ShowSegmentState)
     next_window: dict[str, Any] = field(default_factory=dict)
     safety: dict[str, Any] = field(default_factory=dict)
@@ -410,6 +440,22 @@ class PolicyGate:
             return reject("invalid_source", "operator events require the operator source")
         if event.kind == "nyx.proposal.accepted" and event.source != "nyx_executive":
             return reject("invalid_source", "stage proposals require the Nyx Executive source")
+        if event.kind.startswith("show.") and event.source != "system":
+            return reject("invalid_source", "show lifecycle events require the system source")
+        if event.kind in {"show.beat.completed", "show.beat.interrupted"}:
+            proposal_id = str(event.payload.get("proposal_id", "")).strip()
+            if not state.pending_proposal_id or proposal_id != state.pending_proposal_id:
+                return reject(
+                    "proposal_mismatch",
+                    "show beat does not match the accepted pending proposal",
+                )
+        if event.kind == "show.segment.completed":
+            segment_id = str(event.payload.get("segment_id", "")).strip()
+            if state.show_segment.status != "closing" or segment_id != state.show_segment.segment_id:
+                return reject(
+                    "segment_not_closing",
+                    "only the active closing segment can be completed",
+                )
         if event.kind.startswith("nyx.self.") and event.source not in {
             "nyx_executive",
             "memory_curator",
@@ -438,6 +484,9 @@ class PolicyGate:
             if segment_phase and segment_phase not in ALLOWED_SEGMENT_PHASES:
                 return reject("invalid_segment_phase", "proposal segment phase is unsupported")
             if segment_action:
+                topic = str(event.payload.get("topic", "")).strip()
+                if not topic:
+                    return reject("missing_topic", "every spoken beat requires a stable topic")
                 missing_beat_fields = [
                     field_name
                     for field_name in (
@@ -450,15 +499,48 @@ class PolicyGate:
                         "missing_beat_structure",
                         "spoken beat is missing: " + ", ".join(missing_beat_fields),
                     )
+                content_mode = str(event.payload.get("content_mode", "")).strip()
+                if content_mode not in ALLOWED_CONTENT_MODES:
+                    return reject("invalid_content_mode", "spoken beat content mode is unsupported")
+                audience_effect = str(event.payload.get("audience_effect", "")).strip()
+                if audience_effect not in ALLOWED_AUDIENCE_EFFECTS:
+                    return reject("invalid_audience_effect", "audience effect is unsupported")
+                anchors = {
+                    str(item).strip()
+                    for item in event.payload.get("factual_anchors", [])
+                    if str(item).strip()
+                } if isinstance(event.payload.get("factual_anchors"), list) else set()
+                if content_mode == "grounded" and not anchors:
+                    return reject(
+                        "missing_factual_anchor",
+                        "grounded content requires an accepted live-event anchor",
+                    )
+                unknown_anchors = anchors - set(state.grounding_anchor_ids)
+                if unknown_anchors:
+                    return reject(
+                        "unknown_factual_anchor",
+                        "proposal cited an unavailable live-event anchor",
+                    )
             if segment_action == "start" and state.show_segment.active:
                 return reject("segment_already_active", "close the active show segment before starting another")
-            if segment_action == "start" and segment_phase and segment_phase != "hook":
+            if segment_action in {"start", "replace"} and segment_phase and segment_phase != "hook":
                 return reject("segment_must_start_with_hook", "a new segment must start with a hook")
+            if segment_action == "replace":
+                if not state.show_segment.active:
+                    return reject("segment_not_active", "there is no active show segment to replace")
+                replaced_segment_id = str(event.payload.get("replaced_segment_id", "")).strip()
+                if replaced_segment_id != state.show_segment.segment_id:
+                    return reject("segment_mismatch", "replacement does not target the active segment")
             if segment_action == "close" and segment_phase != "payoff":
                 return reject("segment_close_requires_payoff", "closing a segment must deliver its payoff")
+            if segment_action == "close":
+                if not str(event.payload.get("payoff", "")).strip():
+                    return reject("missing_payoff", "closing a segment requires a concrete payoff")
+                if str(event.payload.get("payoff_kind", "")).strip() not in ALLOWED_PAYOFF_KINDS:
+                    return reject("invalid_payoff_kind", "closing payoff kind is unsupported")
             if segment_phase == "payoff" and segment_action != "close":
                 return reject("payoff_requires_close", "a payoff beat must close its segment")
-            if segment_action == "start":
+            if segment_action in {"start", "replace"}:
                 proposed_topic = topic_key(event.payload.get("topic", ""))
                 recent_topics = {topic_key(item) for item in state.recently_completed_topics}
                 if proposed_topic and proposed_topic in recent_topics:
@@ -528,6 +610,11 @@ class StageReducer:
         }
         payload = event.payload
         kind = event.kind
+        if kind in GROUNDING_EVENT_KINDS:
+            changes["grounding_anchor_ids"] = self._bounded(
+                (*state.grounding_anchor_ids, event.event_id),
+                24,
+            )
 
         if kind == "session.started":
             changes.update(scene="opening", floor="idle")
@@ -557,62 +644,79 @@ class StageReducer:
         elif kind == "operator.resume":
             changes["floor"] = "idle"
         elif kind == "emergency.stop":
-            changes.update(floor="emergency", autonomy_enabled=False)
+            changes.update(
+                floor="emergency", autonomy_enabled=False, pending_proposal_id="",
+            )
         elif kind == "nyx.proposal.accepted":
             intent = str(payload.get("intent", "")).strip()
-            topic = str(payload.get("topic", "")).strip()
-            changes.update(
-                floor="observing" if intent == "observe" else "planning",
-                inner_drive=str(payload.get("why_nyx_cares", "")).strip(),
-                current_stance=str(payload.get("stance", "")).strip(),
+            changes["floor"] = "observing" if intent == "observe" else "planning"
+            changes["pending_proposal_id"] = (
+                "" if intent == "observe" else event.event_id
             )
-            if topic:
-                changes["active_topic"] = topic
-                changes["open_threads"] = self._bounded((*state.open_threads, topic), 3)
+        elif kind == "show.beat.completed":
+            changes["pending_proposal_id"] = ""
             segment_action = str(payload.get("segment_action", "")).strip()
-            segment_phase = str(payload.get("segment_phase", "")).strip()
-            if segment_action == "start":
+            segment_id = str(payload.get("segment_id", "")).strip()
+            topic = str(payload.get("topic", "")).strip()
+            phase = str(payload.get("phase", "")).strip()
+            if segment_action in {"start", "replace"}:
+                if segment_action == "replace" and state.show_segment.title:
+                    changes["recently_completed_topics"] = self._bounded(
+                        (*state.recently_completed_topics, state.show_segment.title),
+                        4,
+                    )
                 changes["show_segment"] = ShowSegmentState(
-                    segment_id=str(payload.get("segment_id", "")).strip() or event.event_id,
+                    segment_id=segment_id,
                     title=topic,
-                    promise=str(payload.get("segment_promise", "")).strip(),
-                    phase=segment_phase or "hook",
+                    promise=str(payload.get("promise", "")).strip(),
+                    phase=phase or "hook",
                     beat_index=1,
                     entry_summary=str(payload.get("entry_summary", "")).strip(),
                     intervention_cue=str(payload.get("intervention_cue", "")).strip(),
                     payoff=str(payload.get("payoff", "")).strip(),
+                    payoff_kind=str(payload.get("payoff_kind", "")).strip(),
                     last_new_information=str(payload.get("new_information", "")).strip(),
                     status="active",
                     started_at=event.created_at,
                     updated_at=event.created_at,
                 )
             elif segment_action in {"advance", "close"} and state.show_segment.active:
-                current = state.show_segment
                 changes["show_segment"] = replace(
-                    current,
-                    title=topic or current.title,
-                    promise=str(payload.get("segment_promise", "")).strip() or current.promise,
-                    phase=segment_phase or current.phase,
-                    beat_index=current.beat_index + 1,
-                    entry_summary=str(payload.get("entry_summary", "")).strip() or current.entry_summary,
-                    intervention_cue=str(payload.get("intervention_cue", "")).strip() or current.intervention_cue,
-                    payoff=str(payload.get("payoff", "")).strip() or current.payoff,
+                    state.show_segment,
+                    title=topic,
+                    promise=str(payload.get("promise", "")).strip() or state.show_segment.promise,
+                    phase=phase or state.show_segment.phase,
+                    beat_index=state.show_segment.beat_index + 1,
+                    entry_summary=str(payload.get("entry_summary", "")).strip() or state.show_segment.entry_summary,
+                    intervention_cue=str(payload.get("intervention_cue", "")).strip() or state.show_segment.intervention_cue,
+                    payoff=str(payload.get("payoff", "")).strip() or state.show_segment.payoff,
+                    payoff_kind=str(payload.get("payoff_kind", "")).strip() or state.show_segment.payoff_kind,
                     last_new_information=(
                         str(payload.get("new_information", "")).strip()
-                        or current.last_new_information
+                        or state.show_segment.last_new_information
                     ),
                     status="closing" if segment_action == "close" else "active",
                     updated_at=event.created_at,
                 )
+            if topic:
+                changes["active_topic"] = topic
+                changes["open_threads"] = self._bounded((*state.open_threads, topic), 3)
+            changes["inner_drive"] = str(payload.get("why_nyx_cares", "")).strip()
+            changes["current_stance"] = str(payload.get("stance", "")).strip()
         elif kind == "actor.turn.started":
             changes["floor"] = "speaking"
         elif kind in {
             "actor.turn.completed",
+            "actor.turn.interrupted",
+        }:
+            changes["floor"] = "idle"
+        elif kind in {
             "actor.turn.failed",
             "nyx.observation.completed",
             "nyx.proposal.cancelled",
+            "show.beat.interrupted",
         }:
-            changes["floor"] = "idle"
+            changes.update(floor="idle", pending_proposal_id="")
         elif kind == "performance.started":
             changes["floor"] = "performing"
         elif kind in {
@@ -639,6 +743,7 @@ class StageReducer:
                 changes["show_segment"] = replace(
                     state.show_segment,
                     payoff=str(payload.get("payoff", "")).strip() or state.show_segment.payoff,
+                    payoff_kind=str(payload.get("payoff_kind", "")).strip() or state.show_segment.payoff_kind,
                     status="completed",
                     updated_at=event.created_at,
                 )
@@ -651,8 +756,12 @@ class StageReducer:
                         4,
                     )
                 changes.update(active_topic="", current_stance="", inner_drive="")
+                if state.scene == "opening":
+                    changes["scene"] = "main"
         elif kind == "session.ended":
-            changes.update(floor="ended", autonomy_enabled=False)
+            changes.update(
+                floor="ended", autonomy_enabled=False, pending_proposal_id="",
+            )
 
         return replace(state, **changes)
 
@@ -885,6 +994,32 @@ class StageRuntime:
         now: float | None = None,
     ) -> PolicyDecision:
         return self.accept(proposal.to_event(), now=now)
+
+    def grounding_facts(self, anchor_ids: Iterable[str]) -> list[dict[str, Any]]:
+        """Resolve accepted anchor IDs to a minimal, speaker-safe fact view."""
+        wanted = {str(item).strip() for item in anchor_ids if str(item).strip()}
+        if not wanted:
+            return []
+        facts: list[dict[str, Any]] = []
+        allowed_payload_keys = {
+            "user", "text", "viewer_count", "asset_id", "title", "query", "voice",
+        }
+        for event, _revision in self.event_log.events(self.session_id):
+            if event.event_id not in wanted or event.kind not in GROUNDING_EVENT_KINDS:
+                continue
+            facts.append(
+                {
+                    "anchor_id": event.event_id,
+                    "kind": event.kind,
+                    "source": event.source,
+                    "payload": {
+                        key: value
+                        for key, value in event.payload.items()
+                        if key in allowed_payload_keys
+                    },
+                }
+            )
+        return facts
 
     def rebuild(self) -> StageState:
         with self._lock:

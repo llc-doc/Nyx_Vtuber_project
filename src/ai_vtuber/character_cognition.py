@@ -211,11 +211,19 @@ class TopicGraph:
 
     def apply(self, event: StageEvent, revision: int) -> "TopicGraph":
         current = {node.topic_id: node for node in self.nodes}
-        if event.kind == "nyx.proposal.accepted":
+        if event.kind == "show.beat.completed":
             payload = event.payload
             topic = str(payload.get("topic", "")).strip()
             if topic:
-                topic_id = str(event.correlation_id or event.event_id)
+                replaced_id = str(payload.get("replaced_segment_id", "")).strip()
+                if replaced_id in current:
+                    current[replaced_id] = replace(
+                        current[replaced_id],
+                        status="abandoned",
+                        last_revision=revision,
+                    )
+                topic_id = str(payload.get("segment_id", "") or event.correlation_id or event.event_id)
+                previous = current.get(topic_id)
                 current[topic_id] = TopicNode(
                     topic_id=topic_id,
                     topic=topic,
@@ -226,7 +234,15 @@ class TopicGraph:
                     factual_anchors=_strings(payload.get("factual_anchors"), limit=8),
                     callback_plan=str(payload.get("callback_plan", "")).strip(),
                     status="active",
-                    first_revision=revision,
+                    first_revision=previous.first_revision if previous else revision,
+                    last_revision=revision,
+                )
+        elif event.kind == "show.segment.completed":
+            target_id = str(event.payload.get("segment_id", "")).strip()
+            if target_id in current:
+                current[target_id] = replace(
+                    current[target_id],
+                    status="resolved",
                     last_revision=revision,
                 )
         elif event.kind in {"topic.resolved", "topic.abandoned", "topic.paused"}:

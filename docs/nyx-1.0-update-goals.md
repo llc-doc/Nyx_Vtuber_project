@@ -5,17 +5,17 @@
 > **基线版本：Nyx Live 0.5（代码快照：2026-07-29）。**
 > 本文把当前实现、前期设计讨论、公开竞品资料和可复算成本假设汇总为 1.0 的发布合同与 1.x 的后续能力路线。凡是未由当前代码或公开来源证明的内容，均标为“目标”“假设”或“待验收”，不将规划写成既成事实。
 
-> **实现进度快照（2026-08-03）：** 本文仍是完整发布合同；下表只记录本轮已经进入代码且有自动测试的部分，未列为完成的能力不得据此宣称 1.0 已发布。
+> **实现进度快照（2026-08-04）：** 本文仍是完整发布合同；下表只记录本轮已经进入代码且有自动测试的部分，未列为完成的能力不得据此宣称 1.0 已发布。
 
 | 能力 | 当前状态 | 代码证据 / 边界 |
 |---|---|---|
-| Live OS 基础 | 已实现首版 | `stage_runtime.py` 提供 `PolicyGate`、append-only `EventLog`、纯 `StageReducer`、revision/TTL、决定日志和确定性回放；仍需真实录播 fixture、崩溃恢复与长时压测 |
+| Live OS 基础 | 已实现首版 | `stage_runtime.py` 提供 `PolicyGate`、append-only `EventLog`、纯 `StageReducer`、revision/TTL、事实锚点、决定日志和确定性回放；提案本身不再改变 Topic/段落，只有已播完 beat 才提交舞台事实；仍需崩溃恢复与长时压测 |
 | 稳定人格与演化投影 | 已实现数据边界 | `character_cognition.py` 提供版本化 `CharacterConstitution`、带证据的 `EvolvingSelfModel` 和按角色隔离的跨场 `TopicGraph` 投影；自动反思、跨场证据晋升与回滚 UI 尚未完成 |
 | Nyx Executive → Actor | 已实现可运行闭环 | `nyx_executive.py` 低频生成严格 `StageProposal`；`pipeline.py` 复用原有一次流式 Actor/TTS/动作链路，不增加第二次回复排序 |
-| 脱离逐条问答 | 已实现混合快通道 | 默认 `audience_mode=hybrid`：弹幕空闲时立即由 Actor 流式回应，同时作为舞台事件交给 Executive 调整后续走向；自主发言遇到弹幕时在完整句边界收束，未开口 beat 直接取消。`stage` 保留只观察实验模式，`direct` 保留旧兼容行为。弹幕簇质量与不同活跃度策略仍需录播盲测 |
-| 操作与安全边界 | 已实现运行时首版 | 本机协议和 QML 可查看状态、开关自主性、冻结/交还发言权、提交可忽略建议和紧急停止；尚未完成音频中途平滑切断、完整预算面板和时间线回放 UI |
+| 脱离逐条问答 | 已实现混合快通道 | 默认 `audience_mode=hybrid`：弹幕在到达时立即成为事实并可停止当前自主音频，随后由 Actor 优先回应；Executive 从共享的近期舞台台词与观众事件决定 `engage/redirect/correct`，可用 `replace` 放弃失效路线。`stage` 保留只观察实验模式，`direct` 保留兼容行为。弹幕簇质量与不同活跃度策略仍需录播盲测 |
+| 操作与安全边界 | 已实现运行时首版 | 本机协议和 QML 可查看状态、开关自主性、冻结/交还发言权、提交可忽略建议和紧急停止；弹幕可完成播放级抢占并取消 DashScope 任务；尚未完成完整预算面板和时间线回放 UI |
 | 表演 Mixer / 轨迹录制 / 双模型迁移 | Motion Deck 0.1 已实现，等待真实模型验收 | 独立桌面插件已具备无动捕 XY 操纵、分轨覆录、非破坏处理、`.vtmotion`、profile、全局热键、localhost API 与 Nyx 安全适配；自动测试通过，仍需真实模型、第二模型、朋友试用和录屏验收，见 [独立动作编程插件设计](design/standalone-motion-authoring-plugin.md) |
-| 零观众节目段落 / 招牌节目 | Solo Show 0.1 已实现，等待真实内容验收 | `ShowSegmentState`、段落动作/阶段、随机进入提示、承诺/兑现、切片事件、OBS 文本卡和离线分析已接入；完整招牌节目、ReferenceDeck、NarrativeGraph、录播盲测与真实发布验收仍未完成，见 [Solo Show Loop](design/solo-show-loop.md) |
+| 零观众节目段落 / 招牌节目 | Solo Show 0.2 已实现，等待真实内容验收 | `ShowSegmentState`、`start/advance/replace/close`、事实类型与锚点、明确 payoff 类型、OBS 文本卡和离线质量分析已接入；完整招牌节目、ReferenceDeck、NarrativeGraph、录播盲测与真实发布验收仍未完成，见 [Solo Show Loop](design/solo-show-loop.md) |
 | ASR、视觉、游戏、多角色与通用插件 | 1.x 保留 | 不阻塞当前单角色自主主持闭环 |
 
 ## 0. 一页结论

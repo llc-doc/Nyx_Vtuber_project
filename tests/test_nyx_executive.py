@@ -66,11 +66,48 @@ def valid_result(revision):
         "possible_branches": ["温暖颜色", "冷色", "没有颜色"],
         "exit_condition": "形成两个以上不同解释后收束",
         "callback_plan": "结尾回看最意外的选择",
+        "segment_action": "start",
+        "segment_phase": "hook",
+        "segment_promise": "比较不同回答后形成一个暂时判断",
+        "beat_job": "抛出一个明确且能继续展开的问题",
+        "new_information": "Nyx 认为夜晚不只有安静这一种解释",
+        "tension": "不同观众可能给出完全相反的颜色",
+        "delivery_mode": "lively_concise",
         "evidence": ["character.interests:夜晚"],
         "factual_anchors": [],
+        "content_mode": "opinion",
+        "audience_effect": "none",
         "priority": 10,
         "interrupt_policy": "when_idle",
     }
+
+
+def complete_beat(stage, proposal):
+    return stage.emit(
+        "show.beat.completed",
+        source="system",
+        payload={
+            "proposal_id": proposal.proposal_id,
+            "segment_id": proposal.segment_id,
+            "segment_action": proposal.segment_action,
+            "replaced_segment_id": proposal.replaced_segment_id,
+            "topic": proposal.topic,
+            "phase": proposal.segment_phase,
+            "promise": proposal.segment_promise,
+            "entry_summary": proposal.entry_summary,
+            "intervention_cue": proposal.intervention_cue,
+            "payoff": proposal.payoff,
+            "payoff_kind": proposal.payoff_kind,
+            "new_information": proposal.new_information,
+            "origin": proposal.origin,
+            "why_nyx_cares": proposal.why_nyx_cares,
+            "stance": proposal.stance,
+            "possible_branches": list(proposal.possible_branches),
+            "factual_anchors": list(proposal.factual_anchors),
+            "callback_plan": proposal.callback_plan,
+        },
+        correlation_id=proposal.segment_id,
+    )
 
 
 def test_executive_authors_and_submits_personality_grounded_topic(tmp_path):
@@ -82,7 +119,11 @@ def test_executive_authors_and_submits_personality_grounded_topic(tmp_path):
 
     assert decision.accepted
     assert proposal.topic == "每个人心里的夜晚是什么颜色"
+    assert stage.state.active_topic == ""
+    assert stage.state.current_stance == ""
+    assert complete_beat(stage, proposal).accepted
     assert stage.state.active_topic == proposal.topic
+    assert stage.state.current_stance == proposal.stance
     context = engine.contexts[0]
     assert context["character_constitution"]["interests"] == [
         "夜晚",
@@ -133,6 +174,18 @@ def test_executive_binds_revision_locally_and_rejects_incomplete_model_output(tm
     with pytest.raises(ValueError, match="missing required"):
         asyncio.run(executive.propose())
 
+    missing_action = valid_result(stage.state.revision)
+    missing_action.pop("segment_action")
+    executive = NyxExecutive(RecordingPlanningEngine(missing_action), stage, constitution())
+    with pytest.raises(ValueError, match="segment action or phase"):
+        asyncio.run(executive.propose())
+
+    missing_beat = valid_result(stage.state.revision)
+    missing_beat.pop("new_information")
+    executive = NyxExecutive(RecordingPlanningEngine(missing_beat), stage, constitution())
+    with pytest.raises(ValueError, match="spoken beat fields"):
+        asyncio.run(executive.propose())
+
 
 def test_executive_normalizes_named_priority_without_dropping_the_plan(tmp_path):
     stage = make_stage(tmp_path)
@@ -164,7 +217,7 @@ def test_executive_forces_the_fourth_spoken_beat_to_close(tmp_path):
             segment_promise="Deliver a conclusion by the fourth beat.",
         )
         assert stage.submit_proposal(proposal).accepted
-        stage.emit("actor.turn.completed", source="system")
+        assert complete_beat(stage, proposal).accepted
 
     submit("start", "hook")
     submit("advance", "develop")
@@ -180,13 +233,10 @@ def test_executive_forces_the_fourth_spoken_beat_to_close(tmp_path):
             "priority": "low",
         }
     )
-    proposal = asyncio.run(
-        NyxExecutive(RecordingPlanningEngine(result), stage, constitution()).propose()
-    )
-
-    assert proposal.segment_action == "close"
-    assert proposal.segment_phase == "payoff"
-    assert proposal.priority == 1
+    with pytest.raises(ValueError, match="must close"):
+        asyncio.run(
+            NyxExecutive(RecordingPlanningEngine(result), stage, constitution()).propose()
+        )
 
 
 def test_executive_repairs_close_misplaced_in_intent(tmp_path, caplog):
@@ -203,10 +253,12 @@ def test_executive_repairs_close_misplaced_in_intent(tmp_path, caplog):
         segment_phase="hook",
     )
     assert stage.submit_proposal(start).accepted
-    stage.emit("actor.turn.completed", source="system")
+    assert complete_beat(stage, start).accepted
     result = valid_result(stage.state.revision)
     result["intent"] = "close"
     result["segment_id"] = start.segment_id
+    result["payoff"] = "A real conclusion."
+    result["payoff_kind"] = "insight"
 
     proposal = asyncio.run(
         NyxExecutive(RecordingPlanningEngine(result), stage, constitution()).propose()
@@ -247,7 +299,9 @@ def test_topic_and_self_model_are_rebuilt_from_accepted_events(tmp_path):
     stage = make_stage(tmp_path)
     engine = RecordingPlanningEngine(valid_result(stage.state.revision))
     executive = NyxExecutive(engine, stage, constitution())
-    asyncio.run(executive.propose_and_submit())
+    proposal, decision = asyncio.run(executive.propose_and_submit())
+    assert decision.accepted
+    assert complete_beat(stage, proposal).accepted
     stage.emit(
         "nyx.self.updated",
         source="memory_curator",
@@ -279,8 +333,7 @@ def test_cognition_history_crosses_sessions_but_never_character_profiles(tmp_pat
         source="operator",
         payload={"autonomy_enabled": True},
     )
-    old_nyx.submit_proposal(
-        StageProposal.create(
+    old_proposal = StageProposal.create(
             session_id="nyx-old",
             expected_revision=old_nyx.state.revision,
             intent="continue_topic",
@@ -288,8 +341,9 @@ def test_cognition_history_crosses_sessions_but_never_character_profiles(tmp_pat
             why_nyx_cares="Nyx 想继续理解梦境",
             topic="梦境是否会改变记忆",
             hook="先留下这个问题",
-        )
     )
+    assert old_nyx.submit_proposal(old_proposal).accepted
+    assert complete_beat(old_nyx, old_proposal).accepted
 
     other = StageRuntime(session_id="other-old", event_log=event_log)
     other.emit(
@@ -302,8 +356,7 @@ def test_cognition_history_crosses_sessions_but_never_character_profiles(tmp_pat
         source="operator",
         payload={"autonomy_enabled": True},
     )
-    other.submit_proposal(
-        StageProposal.create(
+    other_proposal = StageProposal.create(
             session_id="other-old",
             expected_revision=other.state.revision,
             intent="continue_topic",
@@ -311,8 +364,9 @@ def test_cognition_history_crosses_sessions_but_never_character_profiles(tmp_pat
             why_nyx_cares="另一个角色的私有兴趣",
             topic="不应串入 Nyx 的话题",
             hook="隔离测试",
-        )
     )
+    assert other.submit_proposal(other_proposal).accepted
+    assert complete_beat(other, other_proposal).accepted
 
     current = StageRuntime(session_id="nyx-current", event_log=event_log)
     current.emit(
@@ -360,6 +414,7 @@ def test_executive_targets_and_closes_the_active_solo_show_segment(tmp_path):
     )
     start, decision = asyncio.run(first.propose_and_submit())
     assert decision.accepted
+    assert complete_beat(stage, start).accepted
 
     result = valid_result(stage.state.revision)
     result.update(
@@ -371,6 +426,7 @@ def test_executive_targets_and_closes_the_active_solo_show_segment(tmp_path):
             "segment_promise": start.segment_promise,
             "entry_summary": "Nyx is delivering the answer promised earlier.",
             "payoff": "The answer remains provisional but the contradiction is resolved.",
+            "payoff_kind": "insight",
         }
     )
     close = asyncio.run(
@@ -486,4 +542,42 @@ def test_executive_context_requests_compact_conditional_output(tmp_path):
     assert contract["length_limits"]["total_json_characters"] == 1600
     spoken = contract["solo_show"]
     assert "segment_promise" not in spoken["required_for_spoken_beats"]
-    assert spoken["conditional_fields"]["close"] == ["segment_id", "payoff"]
+    assert spoken["conditional_fields"]["close"] == ["payoff", "payoff_kind"]
+
+
+def test_executive_recent_events_keep_live_meaning_without_internal_noise(tmp_path):
+    stage = make_stage(tmp_path)
+    stage.emit(
+        "audience.message",
+        source="bilibili",
+        event_id="correction-1",
+        payload={"user": "viewer", "text": "你说的杯子不存在", "received_at": 1.0},
+    )
+    stage.emit(
+        "actor.turn.completed",
+        source="actor",
+        payload={
+            "origin": "nyx_autonomous",
+            "response": "这里有一只杯子。",
+            "topic": "桌面",
+            "content_mode": "opinion",
+            "actions": ["irrelevant-internal-action"],
+            "latency_ms": 12345,
+        },
+    )
+    stage.emit("clip.candidate", source="system", payload={"large": "noise" * 100})
+
+    recent = NyxExecutive(
+        RecordingPlanningEngine({"decision": "wait"}), stage, constitution(),
+    ).context_snapshot()["recent_events"]
+
+    assert [item["kind"] for item in recent] == [
+        "audience.message", "actor.turn.completed",
+    ]
+    assert recent[0]["anchor_id"] == "correction-1"
+    assert recent[1]["payload"] == {
+        "origin": "nyx_autonomous",
+        "response": "这里有一只杯子。",
+        "topic": "桌面",
+        "content_mode": "opinion",
+    }

@@ -1,5 +1,7 @@
 import asyncio
+from dataclasses import replace
 import logging
+import time
 
 from ai_vtuber.chat_input import ChatMessage, SimulatedChatInput
 from ai_vtuber.character_cognition import CharacterConstitution
@@ -43,8 +45,10 @@ class FakeVTS:
     async def trigger_action(self, action):
         return None
 
-    async def play_audio_stream(self, chunks, audio, dispatcher):
+    async def play_audio_stream(self, chunks, audio, dispatcher, stop_event=None):
         async for _ in chunks:
+            if stop_event is not None and stop_event.is_set():
+                break
             pass
 
 
@@ -74,6 +78,72 @@ class DelayedAudienceThenStop:
             return self.message
         await asyncio.sleep(0.45)
         return None
+
+
+class AudienceDuringPlayback:
+    def __init__(self, message):
+        self.message = message
+        self.calls = 0
+
+    async def next_message(self):
+        self.calls += 1
+        if self.calls == 1:
+            await asyncio.sleep(0.75)
+            return replace(self.message, received_at=time.time())
+        await asyncio.sleep(0.2)
+        return None
+
+
+class ImmediateAudienceThenDelayedStop:
+    def __init__(self, message):
+        self.message = message
+        self.calls = 0
+
+    async def next_message(self):
+        self.calls += 1
+        if self.calls == 1:
+            return replace(self.message, received_at=time.time())
+        await asyncio.sleep(1.2)
+        return None
+
+
+class WaitPlanningEngine:
+    def __init__(self):
+        self.contexts = []
+
+    async def plan_stage(self, context):
+        self.contexts.append(context)
+        return {"decision": "wait"}
+
+
+class SlowChunkTTS(RecordingTTS):
+    def __init__(self):
+        self.closed_streams = 0
+
+    async def stream_segments(self, segments, path):
+        try:
+            async for _segment in segments:
+                for _ in range(30):
+                    await asyncio.sleep(0.04)
+                    yield object()
+        finally:
+            self.closed_streams += 1
+
+
+class PreemptionVTS(FakeVTS):
+    def __init__(self):
+        self.played_chunks = []
+
+    async def play_audio_stream(self, chunks, audio, dispatcher, stop_event=None):
+        try:
+            async for _ in chunks:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                self.played_chunks.append(stop_event is not None)
+        finally:
+            close = getattr(chunks, "aclose", None)
+            if callable(close):
+                await close()
 
 
 class SlowRecordingLLM(RecordingLLM):
@@ -114,8 +184,17 @@ class DynamicPlanningEngine:
             "possible_branches": ["观众经历", "相反观点"],
             "exit_condition": "形成两个方向后选择其一",
             "callback_plan": "稍后比较开场和结尾的答案",
+            "segment_action": "start",
+            "segment_phase": "hook",
+            "segment_promise": "检验夜晚是否让表达更坦率",
+            "beat_job": "提出一个可被后续反例改变的判断",
+            "new_information": "Nyx 暂时认为夜晚降低了表达压力",
+            "tension": "也可能只是疲惫让人少了修饰",
+            "delivery_mode": "lively_concise",
             "evidence": ["constitution.interest:夜晚"],
             "factual_anchors": [],
+            "content_mode": "opinion",
+            "audience_effect": "none",
             "priority": 0,
             "interrupt_policy": "when_idle",
         }
@@ -155,8 +234,15 @@ class SoloShowPlanningEngine:
             "payoff": "Confidence remains useful only while it can be revised."
             if action == "close"
             else "",
+            "payoff_kind": "insight" if action == "close" else "",
+            "beat_job": f"Perform the {phase} beat.",
+            "new_information": f"The {phase} adds one new part of the test.",
+            "tension": "The claim must remain open to a counterexample.",
+            "delivery_mode": "lively_concise",
             "evidence": ["constitution.interest:test"],
             "factual_anchors": [],
+            "content_mode": "opinion",
+            "audience_effect": "none",
             "priority": 0,
             "interrupt_policy": "when_idle",
         }
@@ -259,6 +345,21 @@ def test_audience_context_hides_internal_segment_planning_fields(tmp_path):
         interrupt_policy="when_idle",
     )
     assert stage.submit_proposal(proposal).accepted
+    assert stage.emit(
+        "show.beat.completed",
+        source="system",
+        payload={
+            "proposal_id": proposal.proposal_id,
+            "segment_id": proposal.segment_id,
+            "segment_action": proposal.segment_action,
+            "topic": proposal.topic,
+            "phase": proposal.segment_phase,
+            "promise": proposal.segment_promise,
+            "entry_summary": proposal.entry_summary,
+            "intervention_cue": proposal.intervention_cue,
+            "new_information": proposal.new_information,
+        },
+    ).accepted
     pipeline = VtuberPipeline(
         None, None, None, FakeVTS(), FakeAudio(), tmp_path / "compact-output",
         stage_runtime=stage,
@@ -268,9 +369,7 @@ def test_audience_context_hides_internal_segment_planning_fields(tmp_path):
 
     assert context["topic"] == "a compact topic"
     assert context["safety"] == {"verified_facts_required": True}
-    assert set(context["show_segment"]) == {
-        "title", "phase", "entry_summary", "last_new_information",
-    }
+    assert set(context["show_segment"]) == {"title", "phase"}
     encoded = str(context)
     for private_value in (
         "private motivation", "private long promise", "private intervention cue",
@@ -378,7 +477,7 @@ def test_autonomous_proposal_uses_the_existing_one_pass_actor_stream(tmp_path):
     assert actor_context["turn_kind"] == "autonomous_stage_beat"
     assert actor_context["live_state"]["next_beat"]["topic"] == "夜晚和真实表达"
     assert actor_context["live_state"]["next_beat"]["factual_anchors"] == []
-    assert "hypothetical" in actor_context["live_state"]["next_beat"]["grounding_rule"]
+    assert actor_context["live_state"]["next_beat"]["content_mode"] == "opinion"
     events = [event for event, _ in stage.event_log.events(session_id)]
     assert [event.kind for event in events] == [
         "session.started",
@@ -640,3 +739,114 @@ def test_hybrid_audience_mode_replies_without_waiting_for_executive(tmp_path):
         "actor.turn.started",
         "actor.turn.completed",
     ]
+
+
+def test_hybrid_audience_feedback_triggers_one_coalesced_route_replan(tmp_path):
+    session_id = "audience-route-replan-session"
+    stage = StageRuntime(
+        session_id=session_id,
+        event_log=EventLog(tmp_path / "route-replan-events.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={"autonomy_enabled": True},
+    )
+    message = ChatMessage(
+        "观众甲", "这个方向不对", platform="simulated",
+        message_id="route-feedback", session_id=session_id,
+    )
+    planner = WaitPlanningEngine()
+    pipeline = VtuberPipeline(
+        ImmediateAudienceThenDelayedStop(message),
+        RecordingLLM(),
+        RecordingTTS(),
+        FakeVTS(),
+        FakeAudio(),
+        tmp_path / "route-replan-output",
+        session_id=session_id,
+        idle_actions=(),
+        stage_runtime=stage,
+        nyx_executive=NyxExecutive(
+            planner,
+            stage,
+            CharacterConstitution.from_mapping({"identity": "Nyx"}, profile_id="nyx"),
+        ),
+        autonomy_settings=AutonomyLoopSettings(
+            enabled=True,
+            idle_after_seconds=60.0,
+            min_interval_seconds=60.0,
+            audience_mode="hybrid",
+        ),
+    )
+
+    asyncio.run(pipeline.run())
+
+    assert len(planner.contexts) == 1
+    recent = planner.contexts[0]["recent_events"]
+    assert any(
+        item["kind"] == "audience.message"
+        and item["payload"]["text"] == "这个方向不对"
+        for item in recent
+    )
+
+
+def test_audience_arrival_interrupts_autonomous_playback_and_discards_the_beat(tmp_path):
+    session_id = "playback-preemption-session"
+    stage = StageRuntime(
+        session_id=session_id,
+        event_log=EventLog(tmp_path / "preemption-events.jsonl"),
+    )
+    stage.emit("session.started", source="system")
+    stage.emit(
+        "operator.contract",
+        source="operator",
+        payload={"autonomy_enabled": True},
+    )
+    message = ChatMessage(
+        "观众甲", "先听我说", platform="simulated", user_id="viewer-1",
+        message_id="preempt-message", session_id=session_id,
+    )
+    tts = SlowChunkTTS()
+    pipeline = VtuberPipeline(
+        AudienceDuringPlayback(message),
+        RecordingLLM(),
+        tts,
+        PreemptionVTS(),
+        FakeAudio(),
+        tmp_path / "preemption-output",
+        session_id=session_id,
+        idle_actions=(),
+        stage_runtime=stage,
+        nyx_executive=NyxExecutive(
+            DynamicPlanningEngine(),
+            stage,
+            CharacterConstitution.from_mapping({"identity": "Nyx"}, profile_id="nyx"),
+        ),
+        autonomy_settings=AutonomyLoopSettings(
+            enabled=True,
+            idle_after_seconds=0.0,
+            min_interval_seconds=100.0,
+            max_turns_per_hour=2,
+            max_consecutive_turns=1,
+        ),
+    )
+
+    asyncio.run(pipeline.run())
+
+    events = [event for event, _ in stage.event_log.events(session_id)]
+    kinds = [event.kind for event in events]
+    assert "actor.turn.interrupted" in kinds
+    assert "show.beat.interrupted" in kinds
+    assert "show.beat.completed" not in kinds
+    assert not stage.state.show_segment.active
+    audience_completed = next(
+        event for event in events
+        if event.kind == "actor.turn.completed" and event.payload.get("origin") == "audience"
+    )
+    assert audience_completed.payload["audience_wait_ms"] < 300
+    interrupted = next(event for event in events if event.kind == "actor.turn.interrupted")
+    assert interrupted.payload["response"] == ""
+    assert interrupted.payload["generated_response"]
+    assert tts.closed_streams == 2

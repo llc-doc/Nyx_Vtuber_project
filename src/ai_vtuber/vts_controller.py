@@ -23,8 +23,10 @@ class VTSController(ABC):
         """Play audio, optionally with a controller-specific lipsync path."""
         await audio_player.play(audio_path)
 
-    async def play_audio_stream(self, chunks, audio_player, action_dispatcher=None) -> None:
-        await audio_player.play_stream(chunks)
+    async def play_audio_stream(
+        self, chunks, audio_player, action_dispatcher=None, stop_event=None,
+    ) -> None:
+        await audio_player.play_stream(chunks, stop_event=stop_event)
 
     def supports_action(self, action: str) -> bool:
         return True
@@ -484,7 +486,9 @@ class PyVTSController(VTSController):
                 pass
             await self._inject_parameter(self.mouth_tracking_parameter, 0.0)
 
-    async def play_audio_stream(self, chunks, audio_player, action_dispatcher=None) -> None:
+    async def play_audio_stream(
+        self, chunks, audio_player, action_dispatcher=None, stop_event=None,
+    ) -> None:
         # Keep VTS mouth updates off the critical audio path. A slow VTS
         # websocket round-trip must not delay writes to the sound device.
         try:
@@ -525,24 +529,32 @@ class PyVTSController(VTSController):
 
         async def fast_lipsync_chunks():
             previous = 0.0
-            async for chunk in chunks:
-                bytes_per_frame = max(2, int(chunk.sample_rate / 30) * 2)
-                for offset in range(0, len(chunk.pcm16), bytes_per_frame):
-                    pcm_frame = chunk.pcm16[offset:offset + bytes_per_frame]
-                    if offset == 0 and action_dispatcher is not None:
-                        markers = tuple(getattr(chunk, "markers", ()))
-                        if markers:
-                            action_dispatcher.submit_many(markers)
-                    data = np.frombuffer(pcm_frame, dtype=np.int16).astype(np.float32) / 32768.0
-                    rms = float(np.sqrt(np.mean(data * data))) if len(data) else 0.0
-                    target = min(1.0, max(0.0, (rms - self.mouth_envelope_threshold) * self.mouth_envelope_gain))
-                    previous += (target - previous) * (0.55 if target > previous else 0.25)
-                    enqueue_mouth(previous)
-                    frame_markers = getattr(chunk, "markers", ()) if offset == 0 else ()
-                    yield type(chunk)(pcm_frame, chunk.sample_rate, frame_markers)
+            try:
+                async for chunk in chunks:
+                    bytes_per_frame = max(2, int(chunk.sample_rate / 30) * 2)
+                    for offset in range(0, len(chunk.pcm16), bytes_per_frame):
+                        pcm_frame = chunk.pcm16[offset:offset + bytes_per_frame]
+                        if offset == 0 and action_dispatcher is not None:
+                            markers = tuple(getattr(chunk, "markers", ()))
+                            if markers:
+                                action_dispatcher.submit_many(markers)
+                        data = np.frombuffer(pcm_frame, dtype=np.int16).astype(np.float32) / 32768.0
+                        rms = float(np.sqrt(np.mean(data * data))) if len(data) else 0.0
+                        target = min(1.0, max(0.0, (rms - self.mouth_envelope_threshold) * self.mouth_envelope_gain))
+                        previous += (target - previous) * (0.55 if target > previous else 0.25)
+                        enqueue_mouth(previous)
+                        frame_markers = getattr(chunk, "markers", ()) if offset == 0 else ()
+                        yield type(chunk)(pcm_frame, chunk.sample_rate, frame_markers)
+            finally:
+                close = getattr(chunks, "aclose", None)
+                if callable(close):
+                    await close()
 
         try:
-            await audio_player.play_stream(fast_lipsync_chunks())
+            await audio_player.play_stream(
+                fast_lipsync_chunks(),
+                stop_event=stop_event,
+            )
         finally:
             enqueue_mouth(0.0)
             if not mouth_task.done():

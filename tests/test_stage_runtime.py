@@ -34,6 +34,34 @@ def enable_autonomy(runtime):
     assert decision.accepted
 
 
+def complete_beat(runtime, proposal):
+    return runtime.emit(
+        "show.beat.completed",
+        source="system",
+        payload={
+            "proposal_id": proposal.proposal_id,
+            "segment_id": proposal.segment_id,
+            "segment_action": proposal.segment_action,
+            "replaced_segment_id": proposal.replaced_segment_id,
+            "topic": proposal.topic,
+            "phase": proposal.segment_phase,
+            "promise": proposal.segment_promise,
+            "entry_summary": proposal.entry_summary,
+            "intervention_cue": proposal.intervention_cue,
+            "payoff": proposal.payoff,
+            "payoff_kind": proposal.payoff_kind,
+            "new_information": proposal.new_information,
+            "origin": proposal.origin,
+            "why_nyx_cares": proposal.why_nyx_cares,
+            "stance": proposal.stance,
+            "possible_branches": list(proposal.possible_branches),
+            "factual_anchors": list(proposal.factual_anchors),
+            "callback_plan": proposal.callback_plan,
+        },
+        correlation_id=proposal.segment_id,
+    )
+
+
 def test_event_log_replays_the_same_state(tmp_path):
     runtime = make_runtime(tmp_path)
     assert runtime.emit("session.started", source="system").accepted
@@ -53,14 +81,17 @@ def test_event_log_replays_the_same_state(tmp_path):
         topic="今晚的月亮让人想起什么",
         stance="好奇，并且愿意先听观众的联想",
         hook="你们看到今晚的月亮，会先想到哪里？",
+        segment_action="start",
+        segment_phase="hook",
     )
     assert runtime.submit_proposal(proposal).accepted
+    assert complete_beat(runtime, proposal).accepted
 
     rebuilt = runtime.rebuild()
     assert rebuilt == runtime.snapshot()
     assert rebuilt.active_topic == "今晚的月亮让人想起什么"
     assert rebuilt.audience_message_count == 1
-    assert rebuilt.revision == 4
+    assert rebuilt.revision == 5
 
 
 def test_stale_and_expired_proposals_are_rejected_and_audited(tmp_path):
@@ -139,7 +170,7 @@ def test_completed_topic_has_a_local_restart_cooldown(tmp_path):
         segment_phase="hook",
     )
     assert runtime.submit_proposal(start).accepted
-    runtime.emit("actor.turn.completed", source="system")
+    assert complete_beat(runtime, start).accepted
     close = StageProposal.create(
         session_id=runtime.session_id,
         expected_revision=runtime.state.revision,
@@ -151,13 +182,20 @@ def test_completed_topic_has_a_local_restart_cooldown(tmp_path):
         segment_id=start.segment_id,
         segment_action="close",
         segment_phase="payoff",
+        payoff="A concrete result.",
+        payoff_kind="result",
     )
     assert runtime.submit_proposal(close).accepted
-    runtime.emit("actor.turn.completed", source="system")
+    assert complete_beat(runtime, close).accepted
     runtime.emit(
         "show.segment.completed",
         source="system",
-        payload={"segment_id": start.segment_id, "topic": start.topic},
+        payload={
+            "segment_id": start.segment_id,
+            "topic": start.topic,
+            "payoff": close.payoff,
+            "payoff_kind": close.payoff_kind,
+        },
     )
     restart = StageProposal.create(
         session_id=runtime.session_id,
@@ -296,6 +334,7 @@ def test_solo_show_segment_progresses_closes_and_replays(tmp_path):
         intervention_cue="Offer a counterexample",
     )
     assert runtime.submit_proposal(start).accepted
+    assert complete_beat(runtime, start).accepted
     assert runtime.state.show_segment.active
     assert runtime.state.show_segment.segment_id == start.proposal_id
     assert runtime.state.show_segment.beat_index == 1
@@ -316,6 +355,7 @@ def test_solo_show_segment_progresses_closes_and_replays(tmp_path):
         entry_summary="Nyx has made a claim and is now trying to disprove it.",
     )
     assert runtime.submit_proposal(advance).accepted
+    assert complete_beat(runtime, advance).accepted
     assert runtime.state.show_segment.beat_index == 2
     assert runtime.state.show_segment.phase == "challenge"
 
@@ -332,8 +372,10 @@ def test_solo_show_segment_progresses_closes_and_replays(tmp_path):
         segment_phase="payoff",
         segment_promise=start.segment_promise,
         payoff="Certainty is useful only when it leaves room for revision.",
+        payoff_kind="insight",
     )
     assert runtime.submit_proposal(close).accepted
+    assert complete_beat(runtime, close).accepted
     assert runtime.state.show_segment.status == "closing"
     assert runtime.emit(
         "show.segment.completed",
@@ -342,12 +384,14 @@ def test_solo_show_segment_progresses_closes_and_replays(tmp_path):
             "segment_id": start.proposal_id,
             "topic": start.topic,
             "payoff": close.payoff,
+            "payoff_kind": close.payoff_kind,
         },
     ).accepted
     assert runtime.state.show_segment.status == "completed"
     assert runtime.state.show_segment.payoff == close.payoff
     assert runtime.state.active_topic == ""
     assert runtime.state.open_threads == ()
+    assert runtime.state.scene == "main"
     assert runtime.rebuild() == runtime.snapshot()
 
 
@@ -367,6 +411,7 @@ def test_solo_show_rejects_a_beat_for_another_segment(tmp_path):
         segment_promise="Finish it.",
     )
     assert runtime.submit_proposal(start).accepted
+    assert complete_beat(runtime, start).accepted
     wrong = StageProposal.create(
         session_id=runtime.session_id,
         expected_revision=runtime.state.revision,
@@ -404,7 +449,7 @@ def test_solo_show_policy_requires_close_by_the_fourth_spoken_beat(tmp_path):
         )
         decision = runtime.submit_proposal(proposal)
         if decision.accepted:
-            runtime.emit("actor.turn.completed", source="system")
+            complete_beat(runtime, proposal)
         return decision
 
     assert submit("start", "hook").accepted
@@ -415,3 +460,132 @@ def test_solo_show_policy_requires_close_by_the_fourth_spoken_beat(tmp_path):
     decision = submit("advance", "audience_window")
     assert not decision.accepted
     assert decision.code == "segment_close_required"
+
+
+def test_grounded_beats_require_real_accepted_anchor_ids(tmp_path):
+    runtime = make_runtime(tmp_path)
+    enable_autonomy(runtime)
+    missing = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="live_observation",
+        why_nyx_cares="A viewer correction matters.",
+        topic="Correcting the live claim",
+        hook="Acknowledge only what was actually said.",
+        segment_action="start",
+        segment_phase="hook",
+        content_mode="grounded",
+    )
+    decision = runtime.submit_proposal(missing)
+    assert not decision.accepted
+    assert decision.code == "missing_factual_anchor"
+
+    unknown = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="live_observation",
+        why_nyx_cares="A viewer correction matters.",
+        topic="Correcting the live claim",
+        hook="Acknowledge only what was actually said.",
+        segment_action="start",
+        segment_phase="hook",
+        content_mode="grounded",
+        factual_anchors=["not-an-event"],
+    )
+    decision = runtime.submit_proposal(unknown)
+    assert not decision.accepted
+    assert decision.code == "unknown_factual_anchor"
+
+    assert runtime.emit(
+        "audience.message",
+        source="bilibili",
+        event_id="viewer-correction",
+        payload={"user": "viewer", "text": "那件事并不存在"},
+    ).accepted
+    grounded = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="audience_message",
+        why_nyx_cares="Nyx should correct the live record.",
+        topic="Correcting the live claim",
+        hook="Acknowledge the correction and change direction.",
+        segment_action="start",
+        segment_phase="hook",
+        content_mode="grounded",
+        audience_effect="correct",
+        factual_anchors=["viewer-correction"],
+    )
+    assert runtime.submit_proposal(grounded).accepted
+    assert runtime.grounding_facts(grounded.factual_anchors) == [
+        {
+            "anchor_id": "viewer-correction",
+            "kind": "audience.message",
+            "source": "bilibili",
+            "payload": {"user": "viewer", "text": "那件事并不存在"},
+        }
+    ]
+
+
+def test_unmatched_show_beat_cannot_write_stage_facts(tmp_path):
+    runtime = make_runtime(tmp_path)
+    enable_autonomy(runtime)
+
+    decision = runtime.emit(
+        "show.beat.completed",
+        source="system",
+        payload={
+            "proposal_id": "never-accepted",
+            "segment_id": "rogue-segment",
+            "segment_action": "start",
+            "topic": "Injected topic",
+            "phase": "hook",
+        },
+    )
+
+    assert not decision.accepted
+    assert decision.code == "proposal_mismatch"
+    assert runtime.state.active_topic == ""
+    assert not runtime.state.show_segment.active
+
+
+def test_replacement_commits_only_after_its_spoken_beat(tmp_path):
+    runtime = make_runtime(tmp_path)
+    enable_autonomy(runtime)
+    start = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="character_interest",
+        why_nyx_cares="Nyx wants to test a route.",
+        topic="Old route",
+        hook="Start the old route.",
+        segment_action="start",
+        segment_phase="hook",
+    )
+    assert runtime.submit_proposal(start).accepted
+    assert complete_beat(runtime, start).accepted
+
+    replacement = StageProposal.create(
+        session_id=runtime.session_id,
+        expected_revision=runtime.state.revision,
+        intent="continue_topic",
+        origin="audience_message",
+        why_nyx_cares="Live feedback made the first route stale.",
+        topic="Better route",
+        hook="Open the corrected route.",
+        segment_action="replace",
+        segment_phase="hook",
+        replaced_segment_id=start.segment_id,
+        audience_effect="redirect",
+    )
+    assert runtime.submit_proposal(replacement).accepted
+    assert runtime.state.show_segment.segment_id == start.segment_id
+    assert runtime.state.active_topic == "Old route"
+
+    assert complete_beat(runtime, replacement).accepted
+    assert runtime.state.show_segment.segment_id == replacement.segment_id
+    assert runtime.state.active_topic == "Better route"
+    assert "Old route" in runtime.state.recently_completed_topics
