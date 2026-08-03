@@ -103,14 +103,15 @@ class DelayedAudienceThenStop:
 
 
 class AudienceDuringPlayback:
-    def __init__(self, message):
+    def __init__(self, message, playback_started):
         self.message = message
+        self.playback_started = playback_started
         self.calls = 0
 
     async def next_message(self):
         self.calls += 1
         if self.calls == 1:
-            await asyncio.sleep(0.75)
+            await asyncio.wait_for(self.playback_started.wait(), timeout=8.0)
             return replace(self.message, received_at=time.time())
         await asyncio.sleep(0.2)
         return None
@@ -141,12 +142,14 @@ class WaitPlanningEngine:
 class SlowChunkTTS(RecordingTTS):
     def __init__(self):
         self.closed_streams = 0
+        self.playback_started = asyncio.Event()
 
     async def stream_segments(self, segments, path):
         try:
             async for _segment in segments:
                 for _ in range(30):
                     await asyncio.sleep(0.04)
+                    self.playback_started.set()
                     yield object()
         finally:
             self.closed_streams += 1
@@ -922,7 +925,7 @@ def test_audience_arrival_interrupts_autonomous_playback_and_discards_the_beat(t
     )
     tts = SlowChunkTTS()
     pipeline = VtuberPipeline(
-        AudienceDuringPlayback(message),
+        AudienceDuringPlayback(message, tts.playback_started),
         RecordingLLM(),
         tts,
         PreemptionVTS(),
