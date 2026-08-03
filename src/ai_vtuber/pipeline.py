@@ -1881,8 +1881,6 @@ class VtuberPipeline:
                             "stance": proposal.stance,
                             "callback_plan": proposal.callback_plan,
                             "promise": proposal.segment_promise,
-                            "entry_summary": proposal.entry_summary,
-                            "intervention_cue": proposal.intervention_cue,
                             "new_information": proposal.new_information,
                             "delivery_mode": proposal.delivery_mode,
                             "content_mode": proposal.content_mode,

@@ -72,6 +72,22 @@ class DelayedStopChatInput:
         return None
 
 
+class StopAfterActorTurns:
+    def __init__(self, actor, target_turns, timeout_seconds=8.0):
+        self.actor = actor
+        self.target_turns = target_turns
+        self.timeout_seconds = timeout_seconds
+
+    async def next_message(self):
+        deadline = time.monotonic() + self.timeout_seconds
+        while (
+            len(self.actor.contexts) < self.target_turns
+            and time.monotonic() < deadline
+        ):
+            await asyncio.sleep(0.02)
+        return None
+
+
 class DelayedAudienceThenStop:
     def __init__(self, message):
         self.message = message
@@ -187,22 +203,15 @@ class DynamicPlanningEngine:
             "topic": "夜晚和真实表达",
             "stance": "夜晚可能让表达更坦率，但这只是当前猜想",
             "hook": "从夜晚为什么让人更坦率开始自然聊起",
-            "possible_branches": ["观众经历", "相反观点"],
-            "exit_condition": "形成两个方向后选择其一",
             "callback_plan": "稍后比较开场和结尾的答案",
             "segment_action": "start",
             "segment_phase": "hook",
             "segment_promise": "检验夜晚是否让表达更坦率",
-            "beat_job": "提出一个可被后续反例改变的判断",
             "new_information": "Nyx 暂时认为夜晚降低了表达压力",
-            "tension": "也可能只是疲惫让人少了修饰",
             "delivery_mode": "lively_concise",
-            "evidence": ["constitution.interest:夜晚"],
             "factual_anchors": [],
             "content_mode": "opinion",
             "audience_effect": "none",
-            "priority": 0,
-            "interrupt_policy": "when_idle",
         }
 
 
@@ -228,29 +237,19 @@ class SoloShowPlanningEngine:
             "topic": "Whether a confident answer can remain curious",
             "stance": "Confidence should stay revisable.",
             "hook": f"Perform the {phase} beat without waiting for viewers.",
-            "possible_branches": ["test a counterexample", "qualify the claim"],
-            "exit_condition": "Close after the counterexample produces a qualified answer.",
             "callback_plan": "Remember whether the answer changes later.",
-            "segment_id": str(segment.get("segment_id", "")),
             "segment_action": action,
             "segment_phase": phase,
             "segment_promise": "Test the claim and deliver a qualified answer.",
-            "entry_summary": f"Nyx is at the {phase} stage of testing her claim.",
-            "intervention_cue": "Offer a counterexample",
             "payoff": "Confidence remains useful only while it can be revised."
             if action == "close"
             else "",
             "payoff_kind": "insight" if action == "close" else "",
-            "beat_job": f"Perform the {phase} beat.",
             "new_information": f"The {phase} adds one new part of the test.",
-            "tension": "The claim must remain open to a counterexample.",
             "delivery_mode": "lively_concise",
-            "evidence": ["constitution.interest:test"],
             "factual_anchors": [],
             "content_mode": "opinion",
             "audience_effect": "none",
-            "priority": 0,
-            "interrupt_policy": "when_idle",
         }
 
 
@@ -683,7 +682,7 @@ def test_zero_audience_pipeline_completes_a_three_beat_solo_show(tmp_path, caplo
         ),
     )
     pipeline = VtuberPipeline(
-        DelayedStopChatInput(delay_seconds=2.8),
+        StopAfterActorTurns(actor, target_turns=3),
         actor,
         RecordingTTS(),
         FakeVTS(),
@@ -718,6 +717,15 @@ def test_zero_audience_pipeline_completes_a_three_beat_solo_show(tmp_path, caplo
     assert sum(event.kind == "show.beat.completed" for event in events) == 3
     assert sum(event.kind == "show.segment.completed" for event in events) == 1
     assert sum(event.kind == "clip.candidate" for event in events) == 3
+    for event in events:
+        if event.kind != "show.beat.completed":
+            continue
+        for retired_field in (
+            "possible_branches", "exit_condition", "entry_summary",
+            "intervention_cue", "beat_job", "tension", "evidence",
+            "interrupt_policy",
+        ):
+            assert retired_field not in event.payload
     assert "LIVE_RUNTIME_READY stage=True autonomy=True" in caplog.text
 
 
@@ -827,13 +835,22 @@ def test_hybrid_audience_mode_replies_without_waiting_for_executive(tmp_path):
 
     assert len(actor.contexts) == 1
     assert actor.contexts[0]["turn_kind"] == "audience_message"
-    assert planner.contexts == []
     events = [event for event, _ in stage.event_log.events(session_id)]
-    assert [event.kind for event in events][-3:] == [
+    audience_turn_kinds = [
+        event.kind for event in events
+        if event.kind in {
+            "audience.message", "actor.turn.started", "actor.turn.completed",
+        }
+    ]
+    assert audience_turn_kinds == [
         "audience.message",
         "actor.turn.started",
         "actor.turn.completed",
     ]
+    assert all(
+        context["recent_events"][-1]["kind"] == "actor.turn.completed"
+        for context in planner.contexts
+    )
 
 
 def test_hybrid_audience_feedback_triggers_one_coalesced_route_replan(tmp_path):
