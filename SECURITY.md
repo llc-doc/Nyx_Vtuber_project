@@ -4,6 +4,7 @@
 
 | Version | Security updates |
 |---|---|
+| 0.6.0 prereleases | Supported |
 | 0.5.x | Supported |
 | Earlier prototypes | Not supported |
 

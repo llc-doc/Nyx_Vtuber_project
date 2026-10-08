@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nyx-live"
-version = "0.5.0"
+version = "0.6.0a1"
 description = "A streaming-first AI VTuber runtime for LLM, TTS, VTube Studio, memory, and live chat"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -36,6 +36,7 @@ Source = "https://github.com/llc-doc/Nyx_Vtuber_project"
 [project.optional-dependencies]
 ui = ["PySide6-Essentials>=6.7,<7"]
 vts = ["pyvts==0.3.3"]
+motion-deck = ["aiohttp>=3.9,<4"]
 aliyun = ["dashscope>=1.26.4"]
 bilibili = [
     "blivedm @ git+https://github.com/xfgryujk/blivedm.git@5a55a288cf2f9d1198d2a394e38233280a795126",
