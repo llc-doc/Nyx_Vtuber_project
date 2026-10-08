@@ -28,6 +28,10 @@ MARKER_RE = re.compile(
 INTERNAL_MARKER_PREFIXES = (
     "<act:", "<motion:", "<exp:", "<pose:", "<prop:", "<mode:",
 )
+RESERVED_INTERNAL_TAG_RE = re.compile(
+    r"^<\s*/?\s*(ACT|MOTION|EXP|POSE|PROP|MODE)\b[^>]*>$",
+    re.IGNORECASE,
+)
 EXPLICIT_ACTION_RE = re.compile(
     r"^/(?:prop|mode)\s+([a-z][a-z0-9_]{0,63})\s+(on|off|toggle|enter|exit)$",
     re.IGNORECASE,
@@ -105,7 +109,10 @@ class ActionMarkerParser:
                         events.append(marker)
                     source = source[close + 1:]
                     continue
-                if candidate.casefold().startswith(INTERNAL_MARKER_PREFIXES):
+                if (
+                    candidate.casefold().startswith(INTERNAL_MARKER_PREFIXES)
+                    or RESERVED_INTERNAL_TAG_RE.match(candidate)
+                ):
                     self.logger.warning("ACTION invalid marker=%s", candidate)
                     source = source[close + 1:]
                     continue

@@ -79,6 +79,35 @@ def test_model_profiles_expose_bound_context(tmp_path):
     assert nyx["memory"].endswith("memory_test.sqlite3")
 
 
+def test_applying_an_installed_profile_cannot_leave_vts_simulated():
+    backend = LiveConsoleBackend()
+    backend._env["VTS_PROVIDER"] = "simulated"
+
+    backend._apply_profile(
+        {
+            "modelDir": r"E:\models\NO.2 - CN",
+            "hint": "NO.2",
+        }
+    )
+
+    assert backend._env["VTS_PROVIDER"] == "pyvts"
+    assert backend._env["VTS_MODEL_HINT"] == "NO.2"
+
+
+def test_live_buttons_become_available_only_after_unified_runtime_ready():
+    backend = LiveConsoleBackend()
+    backend._status = "connecting"
+
+    assert backend._handle_live_readiness_line(
+        "20:00:00 | INFO | ai_vtuber | VTS connected and authenticated"
+    )
+    assert backend.status == "connecting"
+    assert backend._handle_live_readiness_line(
+        "20:00:01 | INFO | ai_vtuber | LIVE_RUNTIME_READY stage=True autonomy=False"
+    )
+    assert backend.status == "live"
+
+
 def test_api_credentials_follow_selected_cloud_routes():
     env = {
         "LLM_PROVIDER": "doubao",
@@ -226,17 +255,22 @@ def test_qml_exposes_independent_runtime_viewer_welcome_window():
     assert 'objectName: "welcomeUnsavedClosePopup"' in welcome
 
 
-def test_qml_exposes_local_director_modes_on_main_console():
+def test_qml_exposes_autonomy_boundary_and_local_override_modes():
     console = (
         Path(__file__).parents[1] / "src" / "ai_vtuber" / "ui" / "LiveConsole.qml"
     ).read_text(encoding="utf-8")
-    assert 'text: "本地导演"' in console
+    assert 'text: "Nyx 自主性与安全接管"' in console
     assert 'objectName: "directorMode"' in console
-    assert 'model: ["复述", "对话", "提示"]' in console
+    assert 'model: ["建议", "复述", "对话", "提示"]' in console
     assert 'objectName: "directorInput"' in console
     assert 'objectName: "directorSendButton"' in console
     assert "liveBackend.sendDirectorCommand(" in console
-    assert "三种模式均不写入观众记忆" in console
+    assert "liveBackend.suggestNyxTopic(" in console
+    assert "liveBackend.setNyxAutonomy(" in console
+    assert "liveBackend.holdNyxAutonomy()" in console
+    assert "liveBackend.resumeNyxAutonomy()" in console
+    assert "liveBackend.emergencyStopNyx()" in console
+    assert "不会替 Nyx 决定话题" in console
 
 
 def test_qml_exposes_editable_viewer_memory_manager():
@@ -321,6 +355,57 @@ def test_director_command_is_sent_only_when_live():
         "mode": "dialogue",
         "text": "你好",
     }
+
+
+def test_autonomy_controls_are_local_stage_commands_only_when_live():
+    backend = LiveConsoleBackend()
+    with patch.object(backend, "_send_control") as send:
+        assert not backend.setNyxAutonomy(True)
+        send.assert_not_called()
+
+        backend._status = "live"
+        backend._control_port = 12345
+        assert backend.setNyxAutonomy(True)
+        assert backend.holdNyxAutonomy()
+        assert backend.resumeNyxAutonomy()
+        assert backend.suggestNyxTopic("看看上次没讲完的话题")
+
+    assert [call.args[0]["command"] for call in send.call_args_list] == [
+        "set_autonomy",
+        "hold_autonomy",
+        "resume_autonomy",
+        "suggest_topic",
+    ]
+
+
+def test_stage_response_updates_observation_properties():
+    backend = LiveConsoleBackend()
+    backend._accept_stage_response(
+        {
+            "stage": {
+                "revision": 9,
+                "floor": "planning",
+                "autonomy_enabled": True,
+                "active_topic": "梦境与记忆",
+                "inner_drive": "Nyx 对记忆真实性很好奇",
+                "show_segment": {
+                    "segment_id": "segment-1",
+                    "title": "梦境与记忆",
+                    "promise": "判断梦是否改变了记忆",
+                    "phase": "challenge",
+                    "beat_index": 3,
+                    "entry_summary": "Nyx 正在用反例挑战自己的判断",
+                },
+            }
+        }
+    )
+    assert backend.nyxAutonomyEnabled
+    assert backend.stageFloor == "planning"
+    assert backend.nyxShowSegmentSummary == "梦境与记忆 · challenge · 第 3 节"
+    assert backend.nyxShowPromise == "判断梦是否改变了记忆"
+    assert backend.nyxEntrySummary == "Nyx 正在用反例挑战自己的判断"
+    assert backend.nyxActiveTopic == "梦境与记忆"
+    assert backend.nyxInnerDrive == "Nyx 对记忆真实性很好奇"
 
 
 def test_cache_token_finder_handles_nested_provider_usage():

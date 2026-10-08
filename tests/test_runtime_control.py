@@ -36,6 +36,7 @@ class RuntimeControlServerTests(unittest.IsolatedAsyncioTestCase):
         self.audio = RecordingAudio()
         self.welcome_payload = None
         self.director_payload = None
+        self.stage_payload = None
 
         def apply_welcome(payload):
             self.welcome_payload = payload
@@ -45,11 +46,20 @@ class RuntimeControlServerTests(unittest.IsolatedAsyncioTestCase):
             self.director_payload = (mode, text)
             return {"mode": mode, "queued": 1}
 
+        def control_stage(command, payload):
+            self.stage_payload = (command, payload)
+            return {
+                "revision": 7,
+                "autonomy_enabled": bool(payload.get("enabled", True)),
+                "floor": "idle",
+            }
+
         self.server = RuntimeControlServer(
             self.audio,
             port=0,
             welcome_settings_callback=apply_welcome,
             director_command_callback=enqueue_director,
+            stage_command_callback=control_stage,
         )
         self.port = await self.server.start()
 
@@ -115,3 +125,40 @@ class RuntimeControlServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(response["ok"])
         self.assertIn("director mode", response["error"])
         self.assertIsNone(self.director_payload)
+
+    async def test_stage_status_and_autonomy_commands_are_forwarded(self):
+        status = await self.command({"command": "get_stage_status"})
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["stage"]["revision"], 7)
+        self.assertEqual(self.stage_payload[0], "get_stage_status")
+
+        changed = await self.command(
+            {"command": "set_autonomy", "enabled": False}
+        )
+        self.assertTrue(changed["ok"])
+        self.assertFalse(changed["stage"]["autonomy_enabled"])
+        self.assertEqual(self.stage_payload[0], "set_autonomy")
+
+    async def test_suggested_topic_is_bounded_and_explicit(self):
+        accepted = await self.command(
+            {"command": "suggest_topic", "topic": "  重新聊上次没讲完的梦  "}
+        )
+        self.assertTrue(accepted["ok"])
+        self.assertEqual(
+            self.stage_payload,
+            (
+                "suggest_topic",
+                {"command": "suggest_topic", "topic": "重新聊上次没讲完的梦"},
+            ),
+        )
+
+        rejected = await self.command({"command": "suggest_topic", "topic": " "})
+        self.assertFalse(rejected["ok"])
+        self.assertIn("must not be empty", rejected["error"])
+
+    async def test_set_autonomy_requires_real_boolean(self):
+        response = await self.command(
+            {"command": "set_autonomy", "enabled": "false"}
+        )
+        self.assertFalse(response["ok"])
+        self.assertIn("boolean", response["error"])

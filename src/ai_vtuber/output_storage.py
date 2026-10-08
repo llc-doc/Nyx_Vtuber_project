@@ -105,6 +105,58 @@ class OutputStorage:
         )
         self._prune_replies()
 
+    @property
+    def show_card_text_path(self) -> Path:
+        """OBS Text sources can read this UTF-8 file directly."""
+        return self.root / "show_card.txt"
+
+    @property
+    def show_card_json_path(self) -> Path:
+        return self.root / "show_card.json"
+
+    def publish_show_card(self, stage: dict[str, Any]) -> None:
+        """Atomically publish the public, identity-free current-show summary."""
+        segment = stage.get("show_segment", {}) if isinstance(stage, dict) else {}
+        if not isinstance(segment, dict):
+            segment = {}
+        title = str(segment.get("title", "")).strip()
+        promise = str(segment.get("promise", "")).strip()
+        entry_summary = str(segment.get("entry_summary", "")).strip()
+        intervention = str(segment.get("intervention_cue", "")).strip()
+        phase = str(segment.get("phase", "")).strip()
+        beat_index = max(0, int(segment.get("beat_index", 0) or 0))
+        status = str(segment.get("status", "inactive")).strip()
+        public = {
+            "title": title,
+            "promise": promise,
+            "entry_summary": entry_summary,
+            "intervention_cue": intervention,
+            "phase": phase,
+            "beat_index": beat_index,
+            "status": status,
+        }
+        lines = [title or "Nyx 正在准备下一段内容"]
+        if entry_summary:
+            lines.append(entry_summary)
+        elif promise:
+            lines.append(promise)
+        progress = f"{phase or '准备'} · 第 {beat_index} 节" if beat_index else "准备中"
+        lines.append(progress)
+        if intervention:
+            lines.append(f"你可以：{intervention}")
+        self._atomic_write(self.show_card_text_path, "\n".join(lines) + "\n")
+        self._atomic_write(
+            self.show_card_json_path,
+            json.dumps(public, ensure_ascii=False, indent=2) + "\n",
+        )
+
+    @staticmethod
+    def _atomic_write(path: Path, content: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(path.suffix + ".tmp")
+        temporary.write_text(content, encoding="utf-8")
+        temporary.replace(path)
+
     def new_reply_path(self, label: str = "reply", suffix: str = ".wav") -> Path:
         safe_label = "".join(
             character if character.isalnum() or character in "-_" else "_"

@@ -225,6 +225,7 @@ class LiveConsoleBackend(QObject):
     welcomePreviewChanged = Signal()
     apiSettingsRequested = Signal()
     directorCommandAccepted = Signal()
+    stageChanged = Signal()
     logLine = Signal(str)
     toast = Signal(str, str)
 
@@ -284,6 +285,18 @@ class LiveConsoleBackend(QObject):
         self._song_volume = float(self._env.get("SONG_OUTPUT_VOLUME", "1"))
         self._pending_tts_volume = self._tts_volume
         self._pending_song_volume = self._song_volume
+        self._stage_state: dict[str, Any] = {
+            "revision": 0,
+            "floor": "offline",
+            "autonomy_enabled": self._env.get("NYX_AUTONOMY_ENABLED", "0")
+            .strip()
+            .casefold()
+            in {"1", "true", "yes", "on"},
+            "active_topic": "",
+            "inner_drive": "",
+            "open_threads": [],
+            "show_segment": {},
+        }
         self._volume_timer = QTimer(self)
         self._volume_timer.setSingleShot(True)
         self._volume_timer.setInterval(80)
@@ -540,6 +553,42 @@ class LiveConsoleBackend(QObject):
     @Property(float, notify=configurationChanged)
     def songVolume(self) -> float:
         return self._song_volume
+
+    @Property(bool, notify=stageChanged)
+    def nyxAutonomyEnabled(self) -> bool:
+        return bool(self._stage_state.get("autonomy_enabled", False))
+
+    @Property(str, notify=stageChanged)
+    def stageFloor(self) -> str:
+        return str(self._stage_state.get("floor", "offline"))
+
+    @Property(str, notify=stageChanged)
+    def nyxActiveTopic(self) -> str:
+        return str(self._stage_state.get("active_topic", ""))
+
+    @Property(str, notify=stageChanged)
+    def nyxInnerDrive(self) -> str:
+        return str(self._stage_state.get("inner_drive", ""))
+
+    @Property(str, notify=stageChanged)
+    def nyxShowSegmentSummary(self) -> str:
+        segment = self._stage_state.get("show_segment", {})
+        if not isinstance(segment, dict) or not segment.get("segment_id"):
+            return ""
+        phase = str(segment.get("phase", "")).strip() or "准备"
+        beat = max(0, int(segment.get("beat_index", 0) or 0))
+        title = str(segment.get("title", "")).strip()
+        return f"{title} · {phase} · 第 {beat} 节" if beat else f"{title} · {phase}"
+
+    @Property(str, notify=stageChanged)
+    def nyxShowPromise(self) -> str:
+        segment = self._stage_state.get("show_segment", {})
+        return str(segment.get("promise", "")) if isinstance(segment, dict) else ""
+
+    @Property(str, notify=stageChanged)
+    def nyxEntrySummary(self) -> str:
+        segment = self._stage_state.get("show_segment", {})
+        return str(segment.get("entry_summary", "")) if isinstance(segment, dict) else ""
 
     @Property(str, notify=diagnosticsChanged)
     def diagnosticsText(self) -> str:
@@ -1345,12 +1394,17 @@ class LiveConsoleBackend(QObject):
         self.toast.emit("开播上下文已准备", "success")
 
     def _apply_profile(self, profile: dict[str, Any]) -> None:
+        # The console only allows starting profiles backed by an installed
+        # Live2D model.  Never inherit the safe .env simulation default here:
+        # doing so silently skips VTS authentication and model-expression reset.
+        self._env["VTS_PROVIDER"] = "pyvts"
         self._env["VTS_MODEL_DIR"] = str(profile["modelDir"])
         self._env["VTS_MODEL_HINT"] = str(profile["hint"])
         self._env["VTS_MODEL_SETTINGS_DIR"] = "data/vts_models"
 
     def _save_operator_settings(self) -> None:
         keys = {
+            "VTS_PROVIDER",
             "VTS_MODEL_DIR",
             "VTS_MODEL_HINT",
             "VTS_MODEL_SETTINGS_DIR",
@@ -1515,6 +1569,77 @@ class LiveConsoleBackend(QObject):
         )
         return True
 
+    def _accept_stage_response(self, response: dict[str, Any]) -> None:
+        stage = response.get("stage")
+        if not isinstance(stage, dict):
+            return
+        self._stage_state = dict(stage)
+        self.stageChanged.emit()
+
+    def _send_stage_control(
+        self,
+        payload: dict[str, Any],
+        *,
+        success_message: str = "",
+    ) -> bool:
+        if self._status != "live" or not self._control_port:
+            self.toast.emit("直播链路就绪后才能调整 Nyx 自主性", "warning")
+            return False
+        self._send_control(
+            payload,
+            success_message=success_message,
+            error_prefix="自主性控制失败",
+            response_callback=self._accept_stage_response,
+        )
+        return True
+
+    @Slot()
+    def refreshStageStatus(self) -> None:
+        if self._control_port:
+            self._send_control(
+                {"command": "get_stage_status"},
+                response_callback=self._accept_stage_response,
+            )
+
+    @Slot(bool, result=bool)
+    def setNyxAutonomy(self, enabled: bool) -> bool:
+        return self._send_stage_control(
+            {"command": "set_autonomy", "enabled": bool(enabled)},
+            success_message="Nyx 自主开口已开启" if enabled else "Nyx 自主开口已暂停",
+        )
+
+    @Slot(result=bool)
+    def holdNyxAutonomy(self) -> bool:
+        return self._send_stage_control(
+            {"command": "hold_autonomy"},
+            success_message="已冻结新的自主节拍",
+        )
+
+    @Slot(result=bool)
+    def resumeNyxAutonomy(self) -> bool:
+        return self._send_stage_control(
+            {"command": "resume_autonomy"},
+            success_message="舞台发言权已交还 Nyx",
+        )
+
+    @Slot(str, result=bool)
+    def suggestNyxTopic(self, topic: str) -> bool:
+        topic = str(topic or "").strip()
+        if not topic:
+            self.toast.emit("建议内容不能为空", "warning")
+            return False
+        return self._send_stage_control(
+            {"command": "suggest_topic", "topic": topic},
+            success_message="建议已提交；Nyx 可以接受、改写或忽略",
+        )
+
+    @Slot(result=bool)
+    def emergencyStopNyx(self) -> bool:
+        return self._send_stage_control(
+            {"command": "emergency_stop"},
+            success_message="紧急停止已触发",
+        )
+
     def _force_stop_if_needed(self) -> None:
         if self._status == "stopping" and self._process.state() != QProcess.NotRunning:
             self._process.terminate()
@@ -1568,6 +1693,7 @@ class LiveConsoleBackend(QObject):
         success_message: str = "",
         error_prefix: str = "",
         success_callback: Callable[[], None] | None = None,
+        response_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         port = self._control_port
         if not port:
@@ -1591,6 +1717,8 @@ class LiveConsoleBackend(QObject):
                     self.toast.emit(success_message, "success")
                 if success_callback is not None:
                     success_callback()
+                if response_callback is not None:
+                    response_callback(response)
             except (OSError, ValueError, json.JSONDecodeError) as exc:
                 if error_prefix:
                     self.toast.emit(f"{error_prefix}：{exc}", "error")
@@ -1639,6 +1767,16 @@ class LiveConsoleBackend(QObject):
             detail = "记忆模型配置不可用，请检查 API Key、端点和模型 ID"
         self._set_status("error", detail)
         self.toast.emit(detail, "error")
+
+    def _handle_live_readiness_line(self, line: str) -> bool:
+        """Advance UI readiness only after the worker finished VTS/model reset."""
+        if "VTS connected and authenticated" in line:
+            self._set_status("connecting", "VTube Studio 已连接，正在加载模型并检查表情…")
+            return True
+        if "LIVE_RUNTIME_READY" in line:
+            self._set_status("live", "直播链路运行中")
+            return True
+        return False
 
     def _read_process_output(self) -> None:
         chunk = bytes(self._process.readAllStandardOutput()).decode(
@@ -1730,13 +1868,15 @@ class LiveConsoleBackend(QObject):
                 self._set_status("warming", "控制通道已连接，正在预热 TTS…")
                 self._flush_runtime_volumes()
                 self._flush_runtime_welcome_settings()
+            elif "STAGE session=" in line:
+                self.refreshStageStatus()
             elif "WELCOME_CACHE ready" in line:
                 self._welcome_preview_status = "直播端本地语音缓存已就绪"
                 self.welcomePreviewChanged.emit()
             elif "TTS ready" in line:
                 self._set_status("connecting", "语音已就绪，正在连接 VTube Studio…")
-            elif "VTS connected and authenticated" in line:
-                self._set_status("live", "直播链路运行中")
+            elif self._handle_live_readiness_line(line):
+                pass
             elif "MEMORY_MAINTENANCE started" in line:
                 self._set_status("maintaining", "直播已结束，正在整理本场长期记忆…")
             elif "MEMORY_MAINTENANCE progress=" in line:
@@ -1793,6 +1933,16 @@ class LiveConsoleBackend(QObject):
             self.logLine.emit(self._process_output_buffer.strip())
         self._process_output_buffer = ""
         self._control_port = 0
+        self._stage_state = {
+            "revision": 0,
+            "floor": "offline",
+            "autonomy_enabled": False,
+            "active_topic": "",
+            "inner_drive": "",
+            "open_threads": [],
+            "show_segment": {},
+        }
+        self.stageChanged.emit()
         self._delete_orphaned_prefix_cache()
         self._set_bilibili_login_qr("")
         self._refresh_memory_summary()

@@ -8,6 +8,7 @@ import subprocess
 
 from .audio_player import WindowsAudioPlayer
 from .action_registry import ActionRegistry
+from .character_cognition import CharacterConstitution
 from .chat_input import BilibiliChatInput, ChatInput, ChatMessage
 from .config import Settings, load_env, load_vts_model_settings
 from .external_music import NeteaseCdpMusicController
@@ -18,17 +19,20 @@ from .expression_tuning import (
 from .llm_engine_core import DoubaoLLMEngine, SimulatedLLMEngine
 from .logging import setup_logging
 from .memory import MemoryStore
+from .motion_deck_client import MotionDeckClient, MotionDeckUnavailable
 from .memory_maintenance import (
     DoubaoMemoryLLM,
     MemoryAPIError,
     MemoryMaintainer,
 )
+from .nyx_executive import AutonomyLoopSettings, ExecutiveSettings, NyxExecutive
 from .paths import get_project_root
 from .pipeline import DirectorCommand, VtuberPipeline
 from .runtime_control import RuntimeControlServer
 from .singing_catalog import SingingCatalog
 from .singing_controller import SingingController
 from .platforms import BilibiliPlatformConfig
+from .stage_runtime import StageRuntime
 from .tts_factory import create_tts_engine
 from .vts_controller import PyVTSController, SimulatedVTSController
 from .viewer_welcome import ViewerWelcomeSettings
@@ -152,6 +156,24 @@ async def main() -> None:
     model_idle_recent_window = int(model_settings.get("idle_recent_window", 3))
     model_idle_performance = model_settings.get("idle_performance", {})
     character_prompt = str(model_settings.get("character_prompt", "")).strip()
+    character_constitution = CharacterConstitution.from_mapping(
+        model_settings.get("character_constitution"),
+        profile_id=model_dir.name,
+        fallback_prompt=character_prompt,
+    )
+    autonomy_profile = model_settings.get("autonomy", {})
+    if not isinstance(autonomy_profile, dict):
+        autonomy_profile = {}
+    autonomy_settings = AutonomyLoopSettings.from_mapping(
+        {
+            "idle_after_seconds": settings.nyx_autonomy_idle_after_seconds,
+            "min_interval_seconds": settings.nyx_autonomy_min_interval_seconds,
+            "max_turns_per_hour": settings.nyx_autonomy_max_turns_per_hour,
+            "max_consecutive_turns": settings.nyx_autonomy_max_consecutive_turns,
+            **autonomy_profile,
+        },
+        enabled=settings.nyx_autonomy_enabled,
+    )
     model_memory_db = Path(str(model_settings.get("memory_db", settings.memory_db)))
     if not model_memory_db.is_absolute():
         model_memory_db = ROOT / model_memory_db
@@ -213,6 +235,7 @@ async def main() -> None:
     )
     welcome_cache_ready = asyncio.Event()
     director_commands: asyncio.Queue[DirectorCommand] = asyncio.Queue(maxsize=20)
+    stage_runtime_holder: dict[str, StageRuntime] = {}
 
     async def apply_welcome_settings(payload):
         snapshot = welcome_settings.apply_payload(payload)
@@ -234,6 +257,43 @@ async def main() -> None:
         )
         return {"mode": mode, "queued": director_commands.qsize()}
 
+    def handle_stage_command(command: str, payload: dict):
+        stage = stage_runtime_holder.get("stage")
+        if stage is None:
+            raise ValueError("stage runtime is still starting")
+        if command == "get_stage_status":
+            return stage.snapshot().to_dict()
+        event_kind = {
+            "set_autonomy": "operator.autonomy_changed",
+            "hold_autonomy": "operator.hold",
+            "resume_autonomy": "operator.resume",
+            "suggest_topic": "operator.suggest_topic",
+            "emergency_stop": "emergency.stop",
+        }[command]
+        event_payload = {}
+        if command == "set_autonomy":
+            event_payload["enabled"] = payload["enabled"]
+        elif command == "suggest_topic":
+            event_payload["topic"] = payload["topic"]
+        decision = stage.emit(
+            event_kind,
+            source="operator",
+            payload=event_payload,
+            priority=100 if command == "emergency_stop" else 20,
+        )
+        if not decision.accepted:
+            raise ValueError(f"stage command rejected: {decision.code}")
+        logger.info(
+            "STAGE operator command=%s revision=%d autonomy=%s floor=%s",
+            command,
+            stage.state.revision,
+            stage.state.autonomy_enabled,
+            stage.state.floor,
+        )
+        if command == "emergency_stop" and main_task is not None:
+            asyncio.get_running_loop().call_soon(main_task.cancel)
+        return stage.snapshot().to_dict()
+
     main_task = asyncio.current_task()
     control = None
     if settings.ui_control_port:
@@ -244,6 +304,7 @@ async def main() -> None:
             shutdown_callback=main_task.cancel if main_task else None,
             welcome_settings_callback=apply_welcome_settings,
             director_command_callback=enqueue_director_command,
+            stage_command_callback=handle_stage_command,
         )
         await control.start()
 
@@ -311,6 +372,60 @@ async def main() -> None:
         profile_id,
         room_id,
     )
+    stage_runtime = StageRuntime.in_output_dir(
+        session_id=session_id,
+        output_dir=settings.output_dir,
+    )
+    stage_runtime_holder["stage"] = stage_runtime
+    stage_start = stage_runtime.emit(
+        "session.started",
+        source="system",
+        payload={"profile_id": profile_id, "platform": settings.chat_input_provider},
+    )
+    if not stage_start.accepted:
+        raise RuntimeError(f"stage session start rejected: {stage_start.code}")
+    stage_contract = model_settings.get("stage_contract", {})
+    if not isinstance(stage_contract, dict):
+        stage_contract = {}
+    contract_decision = stage_runtime.emit(
+        "operator.contract",
+        source="operator",
+        payload={
+            "scene": str(stage_contract.get("scene", "opening")),
+            "goal": str(
+                stage_contract.get(
+                    "goal",
+                    "由 Nyx 依据人格、现场和开放线程自主形成值得继续的直播内容",
+                )
+            ),
+            "energy": str(stage_contract.get("energy", "calm")),
+            "autonomy_enabled": autonomy_settings.enabled,
+            "next_window": stage_contract.get("next_window", {}),
+            "safety": stage_contract.get("safety", {}),
+        },
+    )
+    if not contract_decision.accepted:
+        raise RuntimeError(f"initial stage contract rejected: {contract_decision.code}")
+    logger.info(
+        "STAGE session=%s revision=%d autonomy=%s events=%s constitution=%s@%d",
+        session_id,
+        stage_runtime.state.revision,
+        autonomy_settings.enabled,
+        stage_runtime.event_log.path,
+        character_constitution.profile_id,
+        character_constitution.version,
+    )
+    nyx_executive = NyxExecutive(
+        llm,
+        stage_runtime,
+        character_constitution,
+        settings=ExecutiveSettings(
+            proposal_ttl_seconds=max(
+                5.0,
+                float(autonomy_profile.get("proposal_ttl_seconds", 30.0)),
+            ),
+        ),
+    )
     if settings.chat_input_provider == "bilibili":
         chat_input = BilibiliChatInput(
             settings.bilibili_room_id,
@@ -335,6 +450,17 @@ async def main() -> None:
             f"Unsupported CHAT_INPUT_PROVIDER={settings.chat_input_provider!r}; "
             "expected 'bilibili' or 'terminal'"
         )
+    motion_deck_client = None
+    if settings.motion_deck_enabled:
+        try:
+            motion_deck_client = MotionDeckClient.discover(
+                runtime_file=settings.motion_deck_runtime_file,
+                base_url=settings.motion_deck_base_url,
+                token=settings.motion_deck_token,
+            )
+            logger.info("MOTION_DECK discovered endpoint=%s", motion_deck_client.base_url)
+        except MotionDeckUnavailable as exc:
+            logger.warning("MOTION_DECK unavailable; authored motion degrades safely: %s", exc)
     pipeline = VtuberPipeline(
         chat_input, llm,
         tts,
@@ -358,6 +484,10 @@ async def main() -> None:
         welcome_settings=welcome_settings,
         welcome_audio_cache=welcome_cache,
         director_commands=director_commands,
+        stage_runtime=stage_runtime,
+        nyx_executive=nyx_executive,
+        autonomy_settings=autonomy_settings,
+        motion_deck_client=motion_deck_client,
     )
     interrupted = True
     try:
@@ -368,6 +498,15 @@ async def main() -> None:
         logger.info("PIPELINE stop requested by operator UI")
         interrupted = False
     finally:
+        try:
+            stage_runtime.emit(
+                "session.ended",
+                source="system",
+                payload={"interrupted": interrupted},
+                priority=100,
+            )
+        except Exception:
+            logger.exception("STAGE failed to record session end")
         if control is not None:
             await control.close()
         await chat_input.close()

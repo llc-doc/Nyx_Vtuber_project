@@ -303,7 +303,7 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--profile", default="synthetic-profile")
+    parser.add_argument("--profile", default="NO.2 - CN")
     args = parser.parse_args()
     result = asyncio.run(run(args.profile))
     print(json.dumps(result, ensure_ascii=False, indent=2))
