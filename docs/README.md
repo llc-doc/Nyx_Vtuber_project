@@ -2,10 +2,12 @@
 
 ## Start here
 
+- [Project onboarding (Chinese)](project-onboarding.md): project status, runtime flow, module map, development workflow, and handover risks.
 - [Architecture](architecture.md): components, lifecycle, trust boundaries, and extension points.
 - [Configuration](configuration.md): install profiles, providers, environment variables, and private assets.
 - [Operator guide](operator-guide.md): full live-console and production workflow.
 - [English overview](README.en.md): concise English project introduction.
+- [Nyx 1.0 update goals](nyx-1.0-update-goals.md): product target, architecture, roadmap, costs, and acceptance gates.
 
 ## Design
 

@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![VTube Studio](https://img.shields.io/badge/VTube%20Studio-pyvts-8B5CF6.svg)](https://denchisoft.com/)
 
-[English overview](docs/README.en.md) · [操作手册](docs/operator-guide.md) · [架构](docs/architecture.md) · [配置参考](docs/configuration.md) · [参与贡献](CONTRIBUTING.md)
+[项目接手指南](docs/project-onboarding.md) · [English overview](docs/README.en.md) · [操作手册](docs/operator-guide.md) · [架构](docs/architecture.md) · [配置参考](docs/configuration.md) · [参与贡献](CONTRIBUTING.md)
 
 Nyx Live 不是把聊天、语音和 Live2D 简单串联的演示脚本。它把直播需要的低延迟、
 可中断、可观测和私有资产隔离作为第一等约束：回复只走一次流式 LLM，动作标记在文本
@@ -28,6 +28,13 @@ Nyx Live 不是把聊天、语音和 Live2D 简单串联的演示脚本。它把
 
 - **一次流式链路**：LLM 输出、语义动作解析、TTS 分段和播放并行推进，不增加第二次
   排序模型调用，也不等待整段回复结束后再触发动作。
+- **主播化混合调度**：弹幕在空闲时直接进入同一条 Actor 流式链路，不等待低频舞台
+  规划；Nyx Executive 继续自主决定后续话题走向。自主发言遇到新弹幕时立即停止当前
+  播放并取消未完成 beat，TTS 后台任务也会取消，避免旧音频污染下一条回复。
+- **事实与路线分离**：Executive 提案不会直接写入舞台事实；只有真正播完的 beat 才提交
+  Topic 与段落进度。现实陈述必须引用已接受现场事件，观众纠错可以关闭或替换旧路线。
+- **完整句安全预算**：观众回复与自主 beat 使用不同的短口播预算；供应商长度截断的
+  未完成尾句、残缺或闭合内部动作标签都不会送入 TTS。
 - **受限语义动作协议**：模型只选择
   `<ACT:emotion.intent.intensity[.style]>` 与 `<MOTION:motion.intensity>`；
   本地注册表再把语义编译成当前 Live2D 模型已验收的表情、热键和参数曲线。
